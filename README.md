@@ -10,7 +10,7 @@ A native Rust archive tool with GUI and CLI. Compress, extract, test, and benchm
 
 - **Archive Explorer & In-Memory Preview** — Browse virtual folder trees or flat entry lists in virtualized high-FPS tables, inspect text/code, images, and binary hex dumps without extracting to disk, and run selective or smart extraction
 - **High-Throughput Compression Engine** — Zero-copy `mmap` + `libdeflater` SIMD ZIP extraction/verification, multi-threaded Deflate ZIP & LZMA2 7z, `pigz`-style parallel GZIP (`tar.gz`/`gz`), `pbzip2`-style multi-stream BZip2 (`tar.bz2`/`bz2`), and `zstdmt` across all logical cores
-- **Zero-Sidebar Precision Workbench UI** — 48px integrated top command & navigation rail, Carbon Graphite Dark / Precision Alabaster Light themes, self-hosted Geist / Space Grotesk / JetBrains Mono variable fonts, and `Ctrl+K` Command Palette
+- **Botanical Archival Studio UI** — Frameless 56px (`h-14`) top editorial navigation bar with zero left sidebar, Mineral Paper Light & Deep Pine-Ink Dark themes, self-hosted Bricolage Grotesque & JetBrains Mono variable fonts, theme-reactive vector studio artwork, `@tanstack/react-virtual` virtualization, and `Ctrl+K` Command Palette
 - **Archive testing** — multi-threaded `mmap` CRC32 integrity verification across entries without extracting
 - **Performance benchmark (Speed Lab)** — Compare All-Core vs. Single-Core (`1T`) throughput and compression ratio across codecs on 4/8/16 MB payloads with CSV/JSON export
 - **Local File Manager & Hash Verifier** — Browse drives and quick places, compute `SHA-256` / `BLAKE3` (`rayon`) / `CRC-32` concurrently in a single pass, and verify against expected digests

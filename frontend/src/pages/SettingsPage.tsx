@@ -3,13 +3,11 @@ import { open as openExternal } from "@tauri-apps/plugin-shell";
 import {
   ArrowSquareOut,
   ArrowsClockwise,
-  CheckCircle,
   Desktop,
   Moon,
   Sun,
-  WarningCircle,
 } from "@phosphor-icons/react";
-import appIcon from "../assets/fastzip-icon.png";
+import { FastZipMark } from "../components/StudioArtwork";
 import { useSettingsStore } from "../state/settingsStore";
 import { useCompressStore } from "../state/compressStore";
 import { useUIStore } from "../state/uiStore";
@@ -125,17 +123,17 @@ export default function SettingsPage() {
   const cpuCount = systemInfo?.cpu_count ?? 8;
 
   return (
-    <div className="flex-1 min-h-0 overflow-auto bg-canvas p-6">
-      <div className="max-w-3xl mx-auto space-y-5">
-        <h2 className="font-display text-base font-bold text-ink-primary">{t("Settings")}</h2>
+    <div className="flex-1 min-h-0 overflow-auto bg-surface">
+      <div className="max-w-2xl mx-auto px-8 py-10 space-y-9">
+        <h2 className="font-display text-[24px] font-bold tracking-[-0.025em] text-ink-primary">
+          {t("Settings")}
+        </h2>
 
         {/* Appearance & Language */}
-        <section className="rounded-lg border border-line-subtle bg-surface p-5 space-y-4 panel-machined">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-            {t("Appearance")}
-          </h3>
+        <section className="space-y-5">
+          <h3 className="text-[16px] font-semibold text-ink-primary">{t("Appearance")}</h3>
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-3 rounded-lg border border-line-subtle bg-elevated p-0.5 gap-0.5">
             {themeOptions.map(({ key, labelKey, Icon }) => {
               const active = theme === key;
               return (
@@ -143,10 +141,10 @@ export default function SettingsPage() {
                   key={key}
                   type="button"
                   onClick={() => changeTheme(key)}
-                  className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-md border text-xs font-medium transition-colors ${
+                  className={`flex items-center justify-center gap-2 py-2 px-3 rounded-md text-[13px] font-medium transition-colors duration-150 ${
                     active
-                      ? "border-accent bg-accent-soft text-accent-fg"
-                      : "border-line-subtle bg-elevated text-ink-secondary hover:text-ink-primary"
+                      ? "bg-surface text-accent-fg shadow-sm font-semibold"
+                      : "text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
                   <Icon size={15} weight={active ? "fill" : "regular"} />
@@ -156,17 +154,19 @@ export default function SettingsPage() {
             })}
           </div>
 
-          <div className="pt-3 border-t border-line-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
             <div>
-              <div className="text-xs font-medium text-ink-primary">{t("Interface Language")}</div>
-              <div className="text-[11px] text-ink-muted">
+              <div className="text-[14px] font-medium text-ink-primary">
+                {t("Interface Language")}
+              </div>
+              <div className="text-[13px] text-ink-secondary">
                 {t("Choose the language used across the dashboard, logs, and actions.")}
               </div>
             </div>
             <select
               value={language}
               onChange={(e) => changeLanguage(e.target.value)}
-              className="px-3 py-1.5 rounded-md bg-elevated border border-line-subtle text-xs text-ink-primary focus:outline-none focus:border-accent sm:w-52"
+              className="px-3 py-2 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary focus:outline-none focus:border-accent sm:w-56 shrink-0"
             >
               {locales.map((loc) => (
                 <option key={loc.code} value={loc.code}>
@@ -178,13 +178,11 @@ export default function SettingsPage() {
         </section>
 
         {/* Workflow Defaults */}
-        <section className="rounded-lg border border-line-subtle bg-surface p-5 space-y-3.5 panel-machined">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-            {t("Workflow Defaults")}
-          </h3>
+        <section className="pt-8 border-t border-line-subtle space-y-4">
+          <h3 className="text-[16px] font-semibold text-ink-primary">{t("Workflow Defaults")}</h3>
 
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-xs text-ink-primary">
+          <div className="flex items-center justify-between gap-4 py-1">
+            <span className="text-[14px] text-ink-primary">
               {t("Smart Extract (avoid duplicate nested folder)")}
             </span>
             <Switch
@@ -194,8 +192,8 @@ export default function SettingsPage() {
             />
           </div>
 
-          <div className="flex items-center justify-between gap-4">
-            <span className="text-xs text-ink-primary">
+          <div className="flex items-center justify-between gap-4 py-1">
+            <span className="text-[14px] text-ink-primary">
               {t("Open destination folder on completion")}
             </span>
             <Switch
@@ -206,8 +204,8 @@ export default function SettingsPage() {
           </div>
 
           {systemInfo?.amsi_available && (
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-xs text-ink-primary">
+            <div className="flex items-center justify-between gap-4 py-1">
+              <span className="text-[14px] text-ink-primary">
                 {t("Scan extracted files with Windows Defender before writing to disk")}
               </span>
               <Switch
@@ -218,12 +216,12 @@ export default function SettingsPage() {
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-4 pt-2 border-t border-line-subtle">
-            <span className="text-xs text-ink-primary">{t("Default Overwrite Mode")}</span>
+          <div className="flex items-center justify-between gap-4 pt-2">
+            <span className="text-[14px] text-ink-primary">{t("Default Overwrite Mode")}</span>
             <select
               value={preferences.default_overwrite}
               onChange={(e) => updatePref("default_overwrite", e.target.value as OverwriteMode)}
-              className="px-3 py-1.5 rounded-md bg-elevated border border-line-subtle text-xs text-ink-primary focus:outline-none focus:border-accent sm:w-52"
+              className="px-3 py-2 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary focus:outline-none focus:border-accent sm:w-56"
             >
               <option value="overwrite">{t("Overwrite")}</option>
               <option value="skip">{t("Skip")}</option>
@@ -231,12 +229,12 @@ export default function SettingsPage() {
             </select>
           </div>
 
-          <div className="flex items-center justify-between gap-4 pt-2 border-t border-line-subtle">
-            <span className="text-xs text-ink-primary">{t("Default Threads")}</span>
+          <div className="flex items-center justify-between gap-4 pt-1">
+            <span className="text-[14px] text-ink-primary">{t("Default Threads")}</span>
             <select
               value={preferences.default_threads}
               onChange={(e) => updatePref("default_threads", Number(e.target.value))}
-              className="px-3 py-1.5 rounded-md bg-elevated border border-line-subtle font-mono text-xs text-ink-primary focus:outline-none focus:border-accent sm:w-52"
+              className="px-3 py-2 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary tabular-nums focus:outline-none focus:border-accent sm:w-56"
             >
               <option value={0}>
                 {t("Auto (All Cores)")} ({cpuCount}T)
@@ -253,15 +251,13 @@ export default function SettingsPage() {
         </section>
 
         {/* System Integration */}
-        <section className="rounded-lg border border-line-subtle bg-surface p-5 space-y-3.5 panel-machined">
-          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-            {t("System Integration")}
-          </h3>
+        <section className="pt-8 border-t border-line-subtle space-y-4">
+          <h3 className="text-[16px] font-semibold text-ink-primary">{t("System Integration")}</h3>
 
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center justify-between gap-4 py-1">
             <div>
-              <div className="text-xs font-medium text-ink-primary">{t("Start with Windows")}</div>
-              <div className="text-[11px] text-ink-muted">
+              <div className="text-[14px] font-medium text-ink-primary">{t("Start with Windows")}</div>
+              <div className="text-[13px] text-ink-secondary">
                 {t("Launch FastZIP automatically when you sign in to Windows.")}
               </div>
             </div>
@@ -272,10 +268,10 @@ export default function SettingsPage() {
             />
           </div>
 
-          <div className="flex items-center justify-between gap-4 pt-2 border-t border-line-subtle">
+          <div className="flex items-center justify-between gap-4 py-1">
             <div>
-              <div className="text-xs font-medium text-ink-primary">{t("Auto Update")}</div>
-              <div className="text-[11px] text-ink-muted">
+              <div className="text-[14px] font-medium text-ink-primary">{t("Auto Update")}</div>
+              <div className="text-[13px] text-ink-secondary">
                 {t("Check for new versions on startup.")}
               </div>
             </div>
@@ -286,86 +282,69 @@ export default function SettingsPage() {
             />
           </div>
 
-          <div className="flex items-center justify-between gap-3 pt-2 border-t border-line-subtle">
-            <span className="text-xs font-mono text-ink-secondary">{updateNote}</span>
+          <div className="flex items-center justify-between gap-3 pt-2">
+            <span className="text-[13px] text-ink-secondary tabular-nums">{updateNote}</span>
             <button
               type="button"
               onClick={checkUpdatesNow}
               disabled={checkingUpdate}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-xs font-medium text-ink-primary disabled:opacity-50"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary disabled:opacity-50 transition-colors duration-150"
             >
-              <ArrowsClockwise size={13} className={checkingUpdate ? "animate-spin" : ""} />
+              <ArrowsClockwise size={14} className={checkingUpdate ? "animate-spin" : ""} />
               <span>{checkingUpdate ? t("Checking...") : t("Check for Updates Now")}</span>
             </button>
           </div>
         </section>
 
-        {/* Backends */}
-        <section className="rounded-lg border border-line-subtle bg-surface p-5 space-y-3 panel-machined">
+        {/* Compression Engines */}
+        <section className="pt-8 border-t border-line-subtle space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+            <h3 className="text-[16px] font-semibold text-ink-primary">
               {t("Compression Engines")}
             </h3>
             <button
               type="button"
               onClick={() => refreshBackends()}
-              className="text-[11px] text-accent-fg hover:underline"
+              className="text-[13px] font-medium text-accent-fg hover:underline"
             >
               {t("Refresh")}
             </button>
           </div>
 
-          <div className="space-y-2.5">
+          <div className="divide-y divide-line-subtle border-t border-line-subtle">
             {backends.map((b) => (
-              <div
-                key={b.kind}
-                className="rounded-md border border-line-subtle bg-elevated p-3 space-y-2"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
-                    {b.available ? (
-                      <CheckCircle size={15} weight="fill" className="text-emerald-500" />
-                    ) : (
-                      <WarningCircle size={15} weight="fill" className="text-amber-500" />
-                    )}
-                    <span>{b.label}</span>
-                  </div>
+              <div key={b.kind} className="py-4 space-y-1.5">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[14px] font-semibold text-ink-primary">{b.label}</span>
                   <span
-                    className={`px-2 py-0.5 rounded-sm font-mono text-[10px] font-semibold ${
+                    className={`text-[13px] font-medium ${
                       b.available
-                        ? "bg-emerald-500/15 text-emerald-500"
-                        : "bg-amber-500/15 text-amber-500"
+                        ? "text-emerald-700 dark:text-emerald-400"
+                        : "text-amber-600 dark:text-amber-400"
                     }`}
                   >
                     {b.available ? t("Available") : t("Unavailable")}
                   </span>
                 </div>
-                <p className="text-[11px] text-ink-secondary">{b.detail}</p>
-                <div className="flex flex-wrap gap-1">
-                  {b.formats.map((fmt) => (
-                    <span
-                      key={fmt}
-                      className="px-1.5 py-0.5 rounded-sm bg-surface border border-line-subtle font-mono text-[10px] text-ink-muted"
-                    >
-                      {fmt}
-                    </span>
-                  ))}
-                </div>
+                <p className="text-[13px] text-ink-secondary">{b.detail}</p>
+                <p className="text-[13px] text-ink-muted leading-relaxed">
+                  {b.formats.join(", ")}
+                </p>
               </div>
             ))}
           </div>
         </section>
 
         {/* About */}
-        <section className="rounded-lg border border-line-subtle bg-surface p-5 flex flex-wrap items-center justify-between gap-4 panel-machined">
-          <div className="flex items-center gap-3">
-            <img src={appIcon} alt="FastZIP" className="w-10 h-10 rounded-md object-contain" />
+        <section className="pt-8 border-t border-line-subtle flex flex-wrap items-center justify-between gap-4 pb-6">
+          <div className="flex items-center gap-3 text-ink-primary">
+            <FastZipMark size={28} />
             <div>
-              <div className="font-display text-sm font-bold text-ink-primary">
+              <div className="font-display text-[15px] font-bold">
                 FastZIP v{systemInfo?.version ?? "0.3.0"}
               </div>
-              <div className="text-xs text-ink-muted">
-                Open-source Rust Archive Studio · GPL-3.0
+              <div className="text-[13px] text-ink-secondary">
+                Open-source Rust archive studio, GPL-3.0
               </div>
             </div>
           </div>
@@ -373,10 +352,10 @@ export default function SettingsPage() {
           <button
             type="button"
             onClick={() => openExternal("https://github.com/cccccyccccc/fastZIP").catch(() => {})}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-xs font-medium text-ink-primary"
+            className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent-fg hover:underline"
           >
             <span>{t("GitHub Repository")}</span>
-            <ArrowSquareOut size={13} />
+            <ArrowSquareOut size={14} />
           </button>
         </section>
       </div>

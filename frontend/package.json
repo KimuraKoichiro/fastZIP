@@ -9,9 +9,8 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/bricolage-grotesque": "^5.3.1",
     "@fontsource-variable/jetbrains-mono": "^5.3.1",
-    "@fontsource-variable/space-grotesk": "^5.3.1",
     "@phosphor-icons/react": "^2.1.10",
     "@tanstack/react-virtual": "^3.14.32",
     "@tauri-apps/api": "^2",

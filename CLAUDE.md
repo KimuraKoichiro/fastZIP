@@ -56,7 +56,7 @@ FastZIP is an archive extraction/compression tool with a Tauri v2 GUI (React + T
 ### Frontend (`frontend/src/`)
 
 - **Pages**: Explorer (`ExplorerPage`), Compress (`CompressPage`), Files (`FileManagerPage`), Tasks (`TasksPage`), Benchmark (`BenchmarkPage`), Logs (`LogsPage`), Settings (`SettingsPage`)
-- **Components**: Layout (zero left sidebar), TitleBar (integrated 48px command & top navigation rail, `data-tauri-drag-region`, window controls, theme cycle, `Ctrl+K` trigger), Switch, StatusBar, CommandPalette, DragDropOverlay, Toast, UpdateDialog, I18nProvider, FileIcon, HashModal, plus `components/explorer/` (`ExtractModal`, `PasswordPromptModal`, `PreviewDrawer`)
+- **Components**: Layout (zero left sidebar, Botanical Archival Studio Mineral Paper Light & Pine-Ink Dark themes), TitleBar (frameless 56px/`h-14` 3-column grid top navigation bar, `data-tauri-drag-region`, window controls, theme cycle, `Ctrl+K` trigger), StudioArtwork (5 theme-reactive SVGs), Switch, StatusBar, CommandPalette, DragDropOverlay, Toast, UpdateDialog, I18nProvider, FileIcon, HashModal, plus `components/explorer/` (`ExtractModal`, `PasswordPromptModal`, `PreviewDrawer`)
 - **State**: Zustand stores — `uiStore`, `settingsStore`, `taskStore`, `logStore`, `explorerStore`, `compressStore`
 - **Hooks**: `useTauriEvent`, `useI18n`, `useTheme`, `useGlobalTaskEvents`, `useGlobalDragDrop`, `useKeyboardShortcuts`
 - **i18n**: Translations loaded at startup via `get_translations` command, cached in React Context (all 12 locales including `zh-CN`)

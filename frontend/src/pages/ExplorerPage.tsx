@@ -7,24 +7,21 @@ import {
   CaretDown,
   CaretUp,
   CheckCircle,
-  ClockCounterClockwise,
-  Cpu,
   Export,
   Eye,
   FileArchive,
   Fingerprint,
   FolderOpen,
-  HardDrives,
   ListBullets,
   LockKey,
   MagnifyingGlass,
-  Plus,
   ShieldCheck,
   SlidersHorizontal,
   TreeStructure,
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
+import { ArchivePrismGraphic } from "../components/StudioArtwork";
 import { useExplorerStore, type SortField } from "../state/explorerStore";
 import { useUIStore } from "../state/uiStore";
 import { useTaskStore } from "../state/taskStore";
@@ -34,6 +31,7 @@ import { tauriInvoke } from "../lib/tauri";
 import {
   ARCHIVE_EXTENSIONS,
   basename,
+  dirname,
   formatBytes,
   formatDuration,
   formatLabel,
@@ -47,19 +45,9 @@ import ExtractModal, { type ExtractDialogConfig } from "../components/explorer/E
 import PreviewDrawer from "../components/explorer/PreviewDrawer";
 import type { FilenameEncoding } from "../types";
 
-const ENTRY_ROW_HEIGHT = 36;
-const SUPPORTED_FORMAT_TAGS = [
-  "ZIP",
-  "7Z",
-  "TAR.ZST",
-  "TAR.GZ",
-  "TAR.XZ",
-  "TAR.BZ2",
-  "TAR.LZ4",
-  "ISO",
-  "WIM",
-  "RAR",
-];
+const ENTRY_ROW_HEIGHT = 40;
+const SUPPORTED_FORMAT_LIST =
+  "ZIP, 7Z, TAR.ZST, TAR.GZ, TAR.XZ, TAR.BZ2, TAR.LZ4, ISO, WIM, RAR";
 
 export default function ExplorerPage() {
   const { t } = useI18n();
@@ -261,210 +249,144 @@ export default function ExplorerPage() {
 
   const breadcrumbs = currentFolder ? currentFolder.split("/").filter(Boolean) : [];
 
-  // ── Welcome Stage (Asymmetric Precision Instrument Workbench) ────────
+  // ── Welcome Stage (Full-Bleed Editorial Studio Split) ────────────────
   if (!archivePath) {
     const cpuCount = systemInfo?.cpu_count ?? 8;
+    const runtimeLine = `${cpuCount} ${t("logical cores")}, ${t("memory-mapped ZIP")}, ${t("zero-copy split volumes")}${systemInfo?.amsi_available ? ", Windows AMSI" : ""}`;
+
     return (
-      <div className="flex-1 min-h-0 overflow-auto p-6">
-        <div className="max-w-5xl mx-auto space-y-5">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-            {/* Left 7 Cols: Machined Drop Stage with Registration Brackets */}
-            <section className="lg:col-span-7 relative rounded-lg border border-line-subtle bg-surface stage-dot-grid panel-machined p-7 flex flex-col justify-between min-h-[360px]">
-              <span className="pointer-events-none absolute top-3 left-3 w-3.5 h-3.5 border-t-2 border-l-2 border-accent/70" />
-              <span className="pointer-events-none absolute top-3 right-3 w-3.5 h-3.5 border-t-2 border-r-2 border-accent/70" />
-              <span className="pointer-events-none absolute bottom-3 left-3 w-3.5 h-3.5 border-b-2 border-l-2 border-accent/70" />
-              <span className="pointer-events-none absolute bottom-3 right-3 w-3.5 h-3.5 border-b-2 border-r-2 border-accent/70" />
+      <div className="flex-1 min-h-0 overflow-auto bg-surface">
+        <div className="min-h-full grid grid-cols-1 lg:grid-cols-12">
+          {/* Left Studio Plane: Monumental Type + Sculptural Prism Drop Zone */}
+          <section className="lg:col-span-8 flex flex-col justify-between px-10 py-10 lg:px-14 lg:py-12">
+            <div className="max-w-xl">
+              <h1 className="font-display text-[clamp(2.2rem,3.5vw,3.1rem)] font-bold leading-[1.06] tracking-[-0.035em] text-ink-primary">
+                {t("Pack, inspect, and verify at native speed.")}
+              </h1>
+              <p className="mt-4 text-[15px] leading-relaxed text-ink-secondary max-w-[46ch]">
+                {t("Drop an archive anywhere to inspect without extracting, or open files to build a new archive.")}
+              </p>
 
-              <div className="space-y-3.5">
-                <div className="inline-flex items-center gap-2 px-2 py-0.5 rounded-sm bg-accent-soft border border-accent/25 text-accent-fg font-mono text-[10px] font-semibold uppercase tracking-wider">
-                  <span className="w-1.5 h-1.5 rounded-full bg-accent" />
-                  <span>{t("Native Parallel Engine")}</span>
-                </div>
-
-                <h1 className="font-display text-2xl sm:text-[28px] font-bold tracking-tight text-ink-primary leading-tight">
-                  {t("Drop an archive here to explore")}
-                </h1>
-
-                <p className="text-xs sm:text-[13px] text-ink-secondary leading-relaxed max-w-xl">
-                  {t("Drop an archive to inspect & extract, or files to compress")}
-                </p>
-              </div>
-
-              <div className="mt-6 space-y-4">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={browseArchive}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors active:scale-[0.98]"
-                  >
-                    <FolderOpen size={15} weight="bold" />
-                    <span>{t("Open Archive")}</span>
-                    <kbd className="ml-1 font-mono text-[10px] px-1 py-px rounded-sm bg-black/20 text-white/90">
-                      Ctrl+O
-                    </kbd>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPage("compress")}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-elevated hover:bg-hover border border-line-strong text-ink-primary text-xs font-semibold transition-colors active:scale-[0.98]"
-                  >
-                    <Plus size={15} weight="bold" />
-                    <span>{t("Create Archive")}</span>
-                    <kbd className="ml-1 font-mono text-[10px] px-1 py-px rounded-sm bg-surface border border-line-subtle text-ink-muted">
-                      Ctrl+N
-                    </kbd>
-                  </button>
-                </div>
-
+              <div className="mt-7 flex flex-wrap items-center gap-6">
                 <button
                   type="button"
                   onClick={browseArchive}
-                  className="w-full py-5 px-4 rounded-md border border-dashed border-line-strong hover:border-accent bg-surface/85 hover:bg-accent-soft/20 flex items-center justify-between gap-3 text-ink-secondary hover:text-ink-primary transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-2.5 px-5 py-2.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-[14px] font-semibold transition-colors duration-150 ease-studio active:scale-[0.98]"
                 >
-                  <span className="inline-flex items-center gap-2.5 text-xs font-medium">
-                    <FileArchive size={18} weight="duotone" className="text-accent-fg shrink-0" />
-                    <span>{t("Browse")} ZIP / 7Z / TAR.ZST / ISO / WIM / RAR...</span>
-                  </span>
-                  <span className="font-mono text-[11px] text-ink-muted shrink-0">
-                    {cpuCount}T READY
-                  </span>
+                  <FolderOpen size={16} weight="bold" />
+                  <span>{t("Open Archive")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPage("compress")}
+                  className="text-[14px] font-medium text-ink-primary hover:text-accent-fg transition-colors duration-150"
+                >
+                  {t("Create Archive")}
                 </button>
               </div>
-            </section>
+            </div>
 
-            {/* Right 5 Cols: Engine Telemetry + Recent Archives */}
-            <aside className="lg:col-span-5 flex flex-col gap-4">
-              {/* Engine Telemetry Card */}
-              <div className="rounded-lg border border-line-subtle bg-surface p-4 panel-machined space-y-3">
-                <div className="flex items-center justify-between border-b border-line-subtle pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <Cpu size={15} weight="duotone" className="text-accent-fg" />
-                    <span className="text-xs font-semibold uppercase tracking-wider text-ink-primary">
-                      {t("Engine Telemetry")}
-                    </span>
-                  </div>
-                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded-sm bg-elevated border border-line-subtle text-ink-secondary tabular-nums">
-                    v{systemInfo?.version ?? "0.3.0"}
-                  </span>
+            {/* Interactive Sculptural Archive Stage */}
+            <button
+              type="button"
+              onClick={browseArchive}
+              className="group mt-10 w-full rounded-xl bg-canvas hover:bg-elevated/80 border border-line-subtle hover:border-accent/45 px-7 py-6 flex flex-col sm:flex-row items-center justify-between gap-6 text-left transition-[background-color,border-color] duration-200 ease-studio cursor-pointer"
+            >
+              <ArchivePrismGraphic className="w-full max-w-[390px] h-auto shrink-0" />
+              <div className="sm:text-right space-y-1">
+                <div className="text-[14px] font-semibold text-ink-primary">
+                  {t("Drop or browse an archive")}
                 </div>
-
-                <div className="grid grid-cols-2 gap-2.5 text-xs">
-                  <div className="rounded-md bg-elevated border border-line-subtle p-2.5">
-                    <div className="text-[10px] uppercase tracking-wider text-ink-muted">
-                      {t("Worker Threads")}
-                    </div>
-                    <div className="mt-0.5 font-mono text-sm font-bold text-ink-primary tabular-nums">
-                      {cpuCount} {t("Logical Cores")}
-                    </div>
-                  </div>
-                  <div className="rounded-md bg-elevated border border-line-subtle p-2.5">
-                    <div className="text-[10px] uppercase tracking-wider text-ink-muted">
-                      {t("ZIP Pipeline")}
-                    </div>
-                    <div className="mt-0.5 font-mono text-xs font-semibold text-ink-primary">
-                      mmap · libdeflate SIMD
-                    </div>
-                  </div>
-                  <div className="rounded-md bg-elevated border border-line-subtle p-2.5">
-                    <div className="text-[10px] uppercase tracking-wider text-ink-muted">
-                      {t("Split Volumes")}
-                    </div>
-                    <div className="mt-0.5 font-mono text-xs font-semibold text-ink-primary">
-                      {t("Zero-Copy Split")}
-                    </div>
-                  </div>
-                  <div className="rounded-md bg-elevated border border-line-subtle p-2.5">
-                    <div className="text-[10px] uppercase tracking-wider text-ink-muted">
-                      {t("Security & Hash")}
-                    </div>
-                    <div className="mt-0.5 font-mono text-xs font-semibold text-ink-primary">
-                      {systemInfo?.amsi_available ? "BLAKE3 · AMSI" : "BLAKE3-Rayon"}
-                    </div>
-                  </div>
+                <div className="text-[13px] text-ink-muted tabular-nums">
+                  ZIP, 7Z, TAR.ZST, ISO, WIM, RAR
+                </div>
+                <div className="pt-1 text-[13px] font-medium text-accent-fg">
+                  Ctrl+O
                 </div>
               </div>
+            </button>
+          </section>
 
-              {/* Recent Archives Card */}
-              <div className="flex-1 rounded-lg border border-line-subtle bg-surface overflow-hidden panel-machined flex flex-col">
-                <div className="px-4 py-2.5 border-b border-line-subtle flex items-center justify-between shrink-0">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-ink-primary">
-                    <ClockCounterClockwise size={14} className="text-ink-muted" />
-                    <span>{t("Recent Archives")}</span>
-                  </div>
-                  {recentArchives.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={clearRecentArchives}
-                      className="text-[11px] text-ink-muted hover:text-red-500 transition-colors"
-                    >
-                      {t("Clear recent")}
-                    </button>
-                  )}
-                </div>
-
-                {recentArchives.length === 0 ? (
-                  <div className="flex-1 px-4 py-7 flex flex-col items-center justify-center text-center gap-2 text-xs text-ink-muted">
-                    <HardDrives size={20} weight="duotone" className="opacity-60" />
-                    <span>
-                      {t("Open a ZIP, 7Z, TAR, ISO, or RAR archive to see history here.")}
-                    </span>
-                  </div>
-                ) : (
-                  <div className="divide-y divide-line-subtle overflow-y-auto max-h-[200px]">
-                    {recentArchives.map((p) => (
-                      <div
-                        key={p}
-                        className="flex items-center gap-2.5 px-4 py-2 hover:bg-hover transition-colors group"
-                      >
-                        <FileArchive size={16} weight="duotone" className="text-accent-fg shrink-0" />
-                        <button
-                          type="button"
-                          onClick={() => openArchive(p)}
-                          className="flex-1 min-w-0 text-left"
-                        >
-                          <div className="text-xs font-medium text-ink-primary truncate">
-                            {basename(p)}
-                          </div>
-                          <div className="text-[10px] font-mono text-ink-muted truncate">{p}</div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => removeRecentArchive(p)}
-                          aria-label="Remove"
-                          className="opacity-0 group-hover:opacity-100 p-1 text-ink-muted hover:text-red-500 transition-opacity"
-                        >
-                          <X size={12} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+          {/* Right Editorial Index Rail: Open Hairline Lists, Zero Nested Card Boxes */}
+          <aside className="lg:col-span-4 border-t lg:border-t-0 lg:border-l border-line-subtle bg-canvas/60 px-8 py-10 lg:px-10 flex flex-col justify-between gap-8">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[16px] font-semibold text-ink-primary">
+                  {t("Recent Archives")}
+                </h2>
+                {recentArchives.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearRecentArchives}
+                    className="text-[13px] text-ink-muted hover:text-red-500 transition-colors duration-150"
+                  >
+                    {t("Clear recent")}
+                  </button>
                 )}
               </div>
-            </aside>
-          </div>
 
-          {/* Supported Formats Telemetry Strip */}
-          <div className="rounded-lg border border-line-subtle bg-surface px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 panel-machined">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-              {t("Supported formats")}
-            </span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {SUPPORTED_FORMAT_TAGS.map((fmt) => (
-                <span
-                  key={fmt}
-                  className="px-2 py-0.5 rounded-sm bg-elevated border border-line-subtle font-mono text-[11px] text-ink-secondary"
-                >
-                  {fmt}
-                </span>
-              ))}
+              {recentArchives.length === 0 ? (
+                <p className="text-[14px] text-ink-secondary leading-relaxed py-4 border-t border-line-subtle">
+                  {t("Open a ZIP, 7Z, TAR, ISO, or RAR archive to see history here.")}
+                </p>
+              ) : (
+                <div className="divide-y divide-line-subtle border-t border-line-subtle">
+                  {recentArchives.map((p) => (
+                    <div
+                      key={p}
+                      className="flex items-center justify-between gap-3 py-3 group"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openArchive(p)}
+                        className="flex-1 min-w-0 text-left"
+                      >
+                        <div className="text-[14px] font-medium text-ink-primary group-hover:text-accent-fg transition-colors duration-150 truncate">
+                          {basename(p)}
+                        </div>
+                        <div className="text-[13px] text-ink-muted truncate" title={p}>
+                          {dirname(p)}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeRecentArchive(p)}
+                        aria-label="Remove"
+                        className="opacity-0 group-hover:opacity-100 p-1 text-ink-muted hover:text-red-500 transition-opacity duration-150"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          </div>
+
+            <div className="pt-6 border-t border-line-subtle space-y-5">
+              <div className="space-y-1">
+                <div className="text-[13px] font-medium text-ink-secondary">
+                  {t("Supported formats")}
+                </div>
+                <p className="text-[13px] text-ink-primary leading-relaxed">
+                  {SUPPORTED_FORMAT_LIST}
+                </p>
+              </div>
+              <div className="space-y-1">
+                <div className="text-[13px] font-medium text-ink-secondary">
+                  {t("Parallel runtime")}
+                </div>
+                <p className="text-[13px] text-ink-primary leading-relaxed tabular-nums">
+                  {runtimeLine}
+                </p>
+              </div>
+            </div>
+          </aside>
         </div>
       </div>
     );
   }
 
-  // ── Loaded Archive View (Virtualized Precision Inspector) ────────────
+  // ── Loaded Archive View (Editorial Virtualized Inspector) ────────────
   const savingsPct =
     treeIndex && treeIndex.totalUncompressed > 0 && treeIndex.totalCompressed > 0
       ? Math.max(
@@ -487,60 +409,57 @@ export default function ExplorerPage() {
     <button
       type="button"
       onClick={() => setSort(field)}
-      className={`inline-flex items-center gap-1 hover:text-ink-primary transition-colors ${
+      className={`inline-flex items-center gap-1 hover:text-ink-primary transition-colors duration-150 ${
         align === "right" ? "justify-end ml-auto" : ""
       }`}
     >
       <span>{label}</span>
       {sortField === field &&
-        (sortDir === "asc" ? <CaretUp size={11} weight="bold" /> : <CaretDown size={11} weight="bold" />)}
+        (sortDir === "asc" ? <CaretUp size={12} weight="bold" /> : <CaretDown size={12} weight="bold" />)}
     </button>
   );
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-      {/* Archive Summary + Action Toolbar */}
-      <div className="bg-surface border-b border-line-subtle px-4 py-2.5 space-y-2.5 shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-md bg-accent-soft border border-accent/25 text-accent-fg flex items-center justify-center shrink-0">
-              <FileArchive size={18} weight="duotone" />
-            </div>
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-surface">
+      {/* Header Toolbar */}
+      <div className="border-b border-line-subtle px-6 py-4 space-y-3.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <FileArchive size={22} weight="duotone" className="text-accent-fg shrink-0" />
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-3 flex-wrap">
                 <h2
-                  className="font-display text-sm font-bold text-ink-primary truncate max-w-[380px]"
+                  className="font-display text-[19px] font-bold tracking-[-0.02em] text-ink-primary truncate max-w-[400px]"
                   title={archivePath}
                 >
                   {basename(archivePath)}
                 </h2>
                 {inspection && (
-                  <span className="px-1.5 py-0.5 rounded-sm bg-elevated border border-line-subtle font-mono text-[10px] font-semibold text-accent-fg">
+                  <span className="text-[13px] font-semibold text-accent-fg">
                     {formatLabel(inspection.format)}
                   </span>
                 )}
                 {password && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm bg-amber-500/15 text-amber-500 text-[10px] font-medium">
-                    <LockKey size={11} weight="fill" />
+                  <span className="inline-flex items-center gap-1 text-[13px] font-medium text-amber-600 dark:text-amber-400">
+                    <LockKey size={13} weight="fill" />
                     <span>{t("Encrypted")}</span>
                   </span>
                 )}
               </div>
-              <div className="text-[11px] text-ink-muted truncate font-mono" title={archivePath}>
+              <div className="text-[13px] text-ink-muted truncate" title={archivePath}>
                 {archivePath}
               </div>
             </div>
           </div>
 
-          {/* Primary Actions */}
           <div className="flex flex-wrap items-center gap-1.5">
             {selectedPaths.size > 0 ? (
               <button
                 type="button"
                 onClick={() => runSmartExtract(Array.from(selectedPaths))}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors active:scale-[0.98]"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-[13px] font-semibold transition-colors duration-150 active:scale-[0.98]"
               >
-                <Export size={14} weight="bold" />
+                <Export size={15} weight="bold" />
                 <span>
                   {t("Extract Selected")} ({selectedPaths.size})
                 </span>
@@ -550,9 +469,9 @@ export default function ExplorerPage() {
                 type="button"
                 onClick={() => runSmartExtract(null)}
                 disabled={loading || entries.length === 0}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50 transition-colors active:scale-[0.98]"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-[13px] font-semibold disabled:opacity-50 transition-colors duration-150 active:scale-[0.98]"
               >
-                <Export size={14} weight="bold" />
+                <Export size={15} weight="bold" />
                 <span>{t("Smart Extract")}</span>
               </button>
             )}
@@ -564,9 +483,9 @@ export default function ExplorerPage() {
                 setExtractModalOpen(true);
               }}
               disabled={loading || entries.length === 0}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-xs font-medium text-ink-primary disabled:opacity-50 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-[13px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-elevated disabled:opacity-50 transition-colors duration-150"
             >
-              <SlidersHorizontal size={14} />
+              <SlidersHorizontal size={15} />
               <span>{t("Extract Options")}</span>
             </button>
 
@@ -574,27 +493,27 @@ export default function ExplorerPage() {
               type="button"
               onClick={runIntegrityTest}
               disabled={testing || loading}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-xs font-medium text-ink-primary disabled:opacity-50 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-[13px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-elevated disabled:opacity-50 transition-colors duration-150"
             >
-              <ShieldCheck size={14} className={testing ? "animate-pulse text-accent" : ""} />
+              <ShieldCheck size={15} className={testing ? "animate-pulse text-accent" : ""} />
               <span>{testing ? t("Testing...") : t("Test Integrity")}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setHashModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-xs font-medium text-ink-primary transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-[13px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-elevated transition-colors duration-150"
             >
-              <Fingerprint size={14} />
+              <Fingerprint size={15} />
               <span className="hidden lg:inline">{t("Checksums")}</span>
             </button>
 
             <button
               type="button"
               onClick={browseArchive}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-xs font-medium text-ink-primary transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-[13px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-elevated transition-colors duration-150"
             >
-              <FolderOpen size={14} />
+              <FolderOpen size={15} />
               <span className="hidden xl:inline">{t("Open Archive")}</span>
             </button>
 
@@ -605,18 +524,18 @@ export default function ExplorerPage() {
                 closeArchive();
               }}
               title={t("Close Archive")}
-              className="p-1.5 rounded-md text-ink-muted hover:text-ink-primary hover:bg-hover border border-transparent hover:border-line-subtle transition-colors"
+              className="p-2 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-elevated transition-colors duration-150"
             >
               <X size={15} weight="bold" />
             </button>
           </div>
         </div>
 
-        {/* Metrics + Savings Visual Bar & Filter Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+        {/* Breadcrumbs + Stats + View & Filter Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-4 min-w-0 flex-wrap">
             {viewMode === "tree" && !searchQuery && (
-              <div className="flex items-center gap-1 text-xs bg-elevated border border-line-subtle rounded-md px-2 py-1">
+              <div className="flex items-center gap-1 text-[13px]">
                 {currentFolder && (
                   <button
                     type="button"
@@ -625,15 +544,15 @@ export default function ExplorerPage() {
                       setCurrentFolder(parts.join("/"));
                     }}
                     title={t("Up")}
-                    className="p-0.5 text-ink-secondary hover:text-ink-primary rounded-sm"
+                    className="p-1 text-ink-secondary hover:text-ink-primary rounded"
                   >
-                    <ArrowLeft size={13} weight="bold" />
+                    <ArrowLeft size={14} weight="bold" />
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => setCurrentFolder("")}
-                  className={`px-1 rounded-sm hover:bg-hover font-mono ${
+                  className={`px-1.5 py-0.5 rounded hover:bg-elevated ${
                     currentFolder === "" ? "font-semibold text-ink-primary" : "text-ink-secondary"
                   }`}
                 >
@@ -644,11 +563,11 @@ export default function ExplorerPage() {
                   const isLast = idx === breadcrumbs.length - 1;
                   return (
                     <span key={target} className="inline-flex items-center gap-1">
-                      <span className="text-ink-muted font-mono">/</span>
+                      <span className="text-ink-muted">/</span>
                       <button
                         type="button"
                         onClick={() => setCurrentFolder(target)}
-                        className={`px-1 rounded-sm hover:bg-hover truncate max-w-[140px] ${
+                        className={`px-1.5 py-0.5 rounded hover:bg-elevated truncate max-w-[140px] ${
                           isLast ? "font-semibold text-ink-primary" : "text-ink-secondary"
                         }`}
                       >
@@ -661,26 +580,20 @@ export default function ExplorerPage() {
             )}
 
             {treeIndex && (
-              <div className="flex items-center gap-3 text-[11px] text-ink-muted tabular-nums px-1">
+              <div className="flex items-center gap-4 text-[13px] text-ink-secondary tabular-nums">
                 <span>
-                  {treeIndex.totalFiles} {t("Files")} · {treeIndex.totalDirs} {t("Folders")}
+                  {treeIndex.totalFiles} {t("Files")}
                 </span>
                 <span>
-                  {t("Uncompressed")}:{" "}
-                  <strong className="font-mono text-ink-secondary font-medium">
-                    {formatBytes(treeIndex.totalUncompressed)}
-                  </strong>
+                  {t("Uncompressed")}: {formatBytes(treeIndex.totalUncompressed)}
                 </span>
                 {savingsPct !== null && packedPct !== null && (
                   <span className="inline-flex items-center gap-2">
-                    <span>
-                      {t("Savings")}:{" "}
-                      <strong className="font-mono text-emerald-500 font-semibold">
-                        {savingsPct}%
-                      </strong>
+                    <span className="text-accent-fg font-medium">
+                      {t("Savings")} {savingsPct}%
                     </span>
                     <span
-                      className="hidden sm:inline-block w-16 h-1.5 rounded-full bg-elevated border border-line-subtle overflow-hidden"
+                      className="hidden sm:inline-block w-16 h-1.5 rounded-full bg-elevated overflow-hidden"
                       title={`${t("Packed")}: ${formatBytes(treeIndex.totalCompressed)}`}
                     >
                       <span
@@ -694,12 +607,12 @@ export default function ExplorerPage() {
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2.5">
             <select
               value={encoding}
               onChange={(e) => setEncoding(e.target.value as FilenameEncoding)}
               title={t("Filename Encoding")}
-              className="px-2 py-1 rounded-md bg-elevated border border-line-subtle text-[11px] text-ink-secondary focus:outline-none focus:border-accent"
+              className="px-2.5 py-1.5 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-secondary focus:outline-none focus:border-accent"
             >
               <option value="auto">{t("Auto")}</option>
               <option value="utf8">UTF-8</option>
@@ -709,52 +622,52 @@ export default function ExplorerPage() {
               <option value="windows1251">Win-1251</option>
             </select>
 
-            <div className="flex rounded-md border border-line-subtle bg-elevated p-0.5">
+            <div className="flex rounded-lg border border-line-subtle bg-elevated p-0.5">
               <button
                 type="button"
                 onClick={() => setViewMode("tree")}
                 title={t("Tree View")}
-                className={`p-1 rounded-sm transition-colors ${
+                className={`p-1.5 rounded-md transition-colors duration-150 ${
                   viewMode === "tree"
                     ? "bg-surface text-accent-fg shadow-sm"
                     : "text-ink-muted hover:text-ink-primary"
                 }`}
               >
-                <TreeStructure size={14} />
+                <TreeStructure size={15} />
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode("flat")}
                 title={t("Flat View")}
-                className={`p-1 rounded-sm transition-colors ${
+                className={`p-1.5 rounded-md transition-colors duration-150 ${
                   viewMode === "flat"
                     ? "bg-surface text-accent-fg shadow-sm"
                     : "text-ink-muted hover:text-ink-primary"
                 }`}
               >
-                <ListBullets size={14} />
+                <ListBullets size={15} />
               </button>
             </div>
 
             <div className="relative">
               <MagnifyingGlass
-                size={13}
-                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-muted"
+                size={14}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted"
               />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t("Search entries...")}
-                className="w-44 pl-7 pr-6 py-1 rounded-md bg-elevated border border-line-subtle text-xs text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
+                className="w-48 pl-8 pr-7 py-1.5 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery("")}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
                 >
-                  <X size={11} />
+                  <X size={12} />
                 </button>
               )}
             </div>
@@ -764,27 +677,28 @@ export default function ExplorerPage() {
         {/* Integrity test banner */}
         {testReport && (
           <div
-            className={`rounded-md border px-3 py-2 flex items-center justify-between gap-3 text-xs ${
+            className={`rounded-lg border px-4 py-2.5 flex items-center justify-between gap-3 text-[13px] ${
               testReport.entries_failed === 0 && testReport.errors.length === 0
-                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-500"
-                : "border-red-500/40 bg-red-500/10 text-red-500"
+                ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                : "border-red-500/35 bg-red-500/10 text-red-500"
             }`}
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-3 min-w-0 tabular-nums">
               {testReport.entries_failed === 0 && testReport.errors.length === 0 ? (
                 <CheckCircle size={16} weight="fill" className="shrink-0" />
               ) : (
                 <WarningCircle size={16} weight="fill" className="shrink-0" />
               )}
-              <span className="font-medium">
+              <span className="font-semibold">
                 {testReport.entries_failed === 0 && testReport.errors.length === 0
                   ? t("Integrity check passed")
                   : t("Integrity check failed")}
               </span>
-              <span className="text-ink-secondary font-mono tabular-nums">
-                · {testReport.entries_tested} {t("Entries tested")} ·{" "}
-                {formatBytes(testReport.bytes_read)} · {formatDuration(testReport.elapsed)}
+              <span className="text-ink-secondary">
+                {testReport.entries_tested} {t("Entries tested")}
               </span>
+              <span className="text-ink-secondary">{formatBytes(testReport.bytes_read)}</span>
+              <span className="text-ink-secondary">{formatDuration(testReport.elapsed)}</span>
             </div>
             <button type="button" onClick={clearTestReport} className="text-ink-muted hover:text-ink-primary">
               <X size={14} />
@@ -793,34 +707,34 @@ export default function ExplorerPage() {
         )}
       </div>
 
-      {/* Main Content Split: Virtualized Entry Grid + Preview Drawer */}
+      {/* Main Content Split: Virtualized Entry Table + Preview Drawer */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-canvas">
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
           {loading ? (
-            <div className="p-4 space-y-2">
+            <div className="p-6 space-y-2.5">
               {Array.from({ length: 8 }).map((_, idx) => (
-                <div key={idx} className="h-8 rounded-md bg-surface animate-pulse" />
+                <div key={idx} className="h-9 rounded-md bg-elevated animate-pulse" />
               ))}
             </div>
           ) : error ? (
-            <div className="p-6 max-w-lg mx-auto mt-10 rounded-lg border border-red-500/30 bg-surface text-center space-y-2">
+            <div className="p-6 max-w-lg mx-auto mt-10 rounded-xl border border-red-500/30 bg-canvas text-center space-y-2">
               <WarningCircle size={28} className="mx-auto text-red-500" />
-              <p className="text-xs text-red-500 break-words">{error}</p>
+              <p className="text-[13px] text-red-500 break-words">{error}</p>
             </div>
           ) : rows.length === 0 && !showUpRow ? (
-            <div className="p-12 text-center text-xs text-ink-muted">
+            <div className="p-12 text-center text-[14px] text-ink-muted">
               {searchQuery ? t("No entries match your filter") : t("Empty folder")}
             </div>
           ) : (
             <>
-              {/* Sticky Fixed Header Row */}
-              <div className="grid grid-cols-[36px_minmax(0,1fr)_96px_96px_96px_44px] items-center bg-elevated border-b border-line-subtle text-ink-secondary text-[11px] font-medium px-2 h-8 shrink-0">
+              {/* Header */}
+              <div className="grid grid-cols-[40px_minmax(0,1fr)_104px_104px_104px_44px] items-center bg-canvas/70 border-b border-line-subtle text-ink-secondary text-[13px] font-medium px-4 h-9 shrink-0">
                 <div className="flex items-center justify-center">
                   <input
                     type="checkbox"
                     checked={allVisibleSelected}
                     onChange={(e) => selectMultiple(allRowPaths, e.target.checked)}
-                    className="rounded-sm"
+                    className="rounded"
                   />
                 </div>
                 <div className="px-2">
@@ -864,11 +778,11 @@ export default function ExplorerPage() {
                             height: `${vRow.size}px`,
                             transform: `translateY(${vRow.start}px)`,
                           }}
-                          className="grid grid-cols-[36px_minmax(0,1fr)] items-center px-2 border-b border-line-subtle hover:bg-hover cursor-pointer text-xs text-ink-secondary"
+                          className="grid grid-cols-[40px_minmax(0,1fr)] items-center px-4 border-b border-line-subtle hover:bg-hover/60 cursor-pointer text-[14px] text-ink-secondary"
                         >
                           <div />
-                          <div className="px-2 flex items-center gap-2 font-mono font-medium">
-                            <ArrowUp size={13} />
+                          <div className="px-2 flex items-center gap-2 font-medium">
+                            <ArrowUp size={14} />
                             <span>..</span>
                           </div>
                         </div>
@@ -899,8 +813,8 @@ export default function ExplorerPage() {
                           height: `${vRow.size}px`,
                           transform: `translateY(${vRow.start}px)`,
                         }}
-                        className={`group grid grid-cols-[36px_minmax(0,1fr)_96px_96px_96px_44px] items-center px-2 border-b border-line-subtle text-xs transition-colors cursor-default ${
-                          isChecked ? "bg-accent-soft/45" : "hover:bg-hover"
+                        className={`group grid grid-cols-[40px_minmax(0,1fr)_104px_104px_104px_44px] items-center px-4 border-b border-line-subtle transition-colors duration-100 cursor-default ${
+                          isChecked ? "bg-accent-soft" : "hover:bg-hover/60"
                         }`}
                       >
                         <div className="flex items-center justify-center">
@@ -908,12 +822,12 @@ export default function ExplorerPage() {
                             type="checkbox"
                             checked={isChecked}
                             onChange={() => toggleSelect(node.fullPath)}
-                            className="rounded-sm"
+                            className="rounded"
                           />
                         </div>
 
-                        <div className="px-2 min-w-0 flex items-center gap-2">
-                          <FileIcon name={node.name} isDir={node.isDir} size={15} />
+                        <div className="px-2 min-w-0 flex items-center gap-2.5 text-[14px]">
+                          <FileIcon name={node.name} isDir={node.isDir} size={17} />
                           <button
                             type="button"
                             onClick={() => {
@@ -933,25 +847,25 @@ export default function ExplorerPage() {
                             {displayName}
                           </button>
                           {node.isDir && node.fileCount > 0 && (
-                            <span className="text-[10px] font-mono text-ink-muted tabular-nums shrink-0">
-                              ({node.fileCount})
+                            <span className="text-[13px] text-ink-muted tabular-nums shrink-0">
+                              {node.fileCount}
                             </span>
                           )}
                         </div>
 
-                        <div className="px-2 text-right font-mono text-ink-secondary tabular-nums truncate">
+                        <div className="px-2 text-right text-[13px] text-ink-secondary tabular-nums truncate">
                           {node.hasSize ? formatBytes(node.uncompressedSize) : "-"}
                         </div>
 
-                        <div className="px-2 text-right font-mono text-ink-muted tabular-nums truncate">
+                        <div className="px-2 text-right text-[13px] text-ink-muted tabular-nums truncate">
                           {node.compressedSize > 0 ? formatBytes(node.compressedSize) : "-"}
                         </div>
 
-                        <div className="px-2 flex items-center justify-end gap-1.5 font-mono text-[11px] text-ink-muted tabular-nums">
+                        <div className="px-2 flex items-center justify-end gap-2 text-[13px] text-ink-muted tabular-nums">
                           {ratioNum !== null && (
                             <span className="hidden lg:inline-block w-8 h-1 rounded-full bg-elevated overflow-hidden">
                               <span
-                                className="block h-full bg-accent/80 rounded-full"
+                                className="block h-full bg-accent rounded-full"
                                 style={{ width: `${Math.max(6, ratioNum)}%` }}
                               />
                             </span>
@@ -969,9 +883,9 @@ export default function ExplorerPage() {
                               type="button"
                               onClick={() => handlePreviewRow(node)}
                               title={t("Preview")}
-                              className="opacity-0 group-hover:opacity-100 p-1 rounded-sm text-ink-secondary hover:text-accent-fg hover:bg-accent-soft transition-all"
+                              className="opacity-0 group-hover:opacity-100 p-1.5 rounded-md text-ink-secondary hover:text-accent-fg hover:bg-accent-soft transition-[opacity,color,background-color] duration-150"
                             >
-                              <Eye size={14} />
+                              <Eye size={15} />
                             </button>
                           )}
                         </div>
@@ -1000,24 +914,24 @@ export default function ExplorerPage() {
         />
       </div>
 
-      {/* Selected bar */}
+      {/* Selected Bar */}
       {selectedPaths.size > 0 && (
-        <div className="bg-surface border-t border-line-subtle px-4 py-2 flex items-center justify-between text-xs shrink-0">
-          <span className="font-mono text-ink-secondary tabular-nums">
-            {selectedPaths.size} item(s) selected
+        <div className="bg-surface border-t border-line-subtle px-6 py-2.5 flex items-center justify-between text-[13px] shrink-0">
+          <span className="text-ink-secondary tabular-nums">
+            {selectedPaths.size} {t("selected")}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={clearSelection}
-              className="px-2.5 py-1 rounded-md text-ink-muted hover:text-ink-primary"
+              className="px-2.5 py-1 text-ink-muted hover:text-ink-primary transition-colors duration-150"
             >
               {t("Clear Selection")}
             </button>
             <button
               type="button"
               onClick={() => runSmartExtract(Array.from(selectedPaths))}
-              className="px-3 py-1 rounded-md bg-accent hover:bg-accent-hover text-white font-semibold"
+              className="px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold transition-colors duration-150"
             >
               {t("Extract Selected")}
             </button>

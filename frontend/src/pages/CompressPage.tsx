@@ -8,13 +8,12 @@ import {
   FloppyDisk,
   FolderPlus,
   Funnel,
-  LockKey,
-  Package,
   Play,
   Trash,
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
+import { StagingFolioGraphic } from "../components/StudioArtwork";
 import { useCompressStore } from "../state/compressStore";
 import { useTaskStore } from "../state/taskStore";
 import { useUIStore } from "../state/uiStore";
@@ -274,102 +273,100 @@ export default function CompressPage() {
   };
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-      {/* Left Panel: Flexible Source Staging Area */}
-      <section className="flex-1 min-w-0 min-h-0 flex flex-col border-b lg:border-b-0 lg:border-r border-line-subtle bg-canvas">
-        <div className="px-4 py-3 bg-surface border-b border-line-subtle flex flex-wrap items-center justify-between gap-2 shrink-0">
+    <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden bg-surface">
+      {/* Left Open Source Plane */}
+      <section className="flex-1 min-w-0 min-h-0 flex flex-col bg-canvas/45 border-b lg:border-b-0 lg:border-r border-line-subtle">
+        <div className="px-6 py-4 bg-surface border-b border-line-subtle flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div>
-            <h2 className="font-display text-sm font-bold text-ink-primary">{t("Staged Sources")}</h2>
-            <p className="text-[11px] font-mono text-ink-muted tabular-nums">
-              {sources.length} item(s) · {totalFiles} {t("Files")} · {formatBytes(totalSize)}
+            <h2 className="text-[16px] font-semibold text-ink-primary">{t("Staged Sources")}</h2>
+            <p className="text-[13px] text-ink-muted tabular-nums mt-0.5">
+              {sources.length > 0
+                ? `${totalFiles} ${t("Files")}, ${formatBytes(totalSize)}`
+                : t("Select files or folders to archive")}
             </p>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={browseFiles}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition-colors active:scale-[0.98]"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary transition-colors duration-150"
             >
-              <FilePlus size={14} weight="bold" />
+              <FilePlus size={15} />
               <span>{t("Add Files")}</span>
             </button>
             <button
               type="button"
               onClick={browseFolders}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-xs font-medium text-ink-primary transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary transition-colors duration-150"
             >
-              <FolderPlus size={14} />
+              <FolderPlus size={15} />
               <span>{t("Add Folders")}</span>
             </button>
             {sources.length > 0 && (
               <button
                 type="button"
                 onClick={clearSources}
-                className="p-1.5 rounded-md text-ink-muted hover:text-red-500 hover:bg-hover transition-colors"
+                className="p-2 rounded-lg text-ink-muted hover:text-red-500 hover:bg-hover transition-colors duration-150"
                 title={t("Clear All")}
               >
-                <Trash size={14} />
+                <Trash size={15} />
               </button>
             )}
           </div>
         </div>
 
-        {/* Sources Stage */}
-        <div className="flex-1 min-h-0 overflow-auto p-3.5">
+        <div className="flex-1 min-h-0 overflow-auto">
           {sources.length === 0 ? (
-            <div className="relative h-full min-h-[240px] rounded-lg border border-line-subtle bg-surface stage-dot-grid flex flex-col items-center justify-center p-6 text-center gap-3 panel-machined">
-              <span className="pointer-events-none absolute top-3 left-3 w-3 h-3 border-t-2 border-l-2 border-accent/60" />
-              <span className="pointer-events-none absolute top-3 right-3 w-3 h-3 border-t-2 border-r-2 border-accent/60" />
-              <span className="pointer-events-none absolute bottom-3 left-3 w-3 h-3 border-b-2 border-l-2 border-accent/60" />
-              <span className="pointer-events-none absolute bottom-3 right-3 w-3 h-3 border-b-2 border-r-2 border-accent/60" />
-
-              <div className="w-11 h-11 rounded-md bg-accent-soft border border-accent/25 text-accent-fg flex items-center justify-center">
-                <Package size={22} weight="duotone" />
-              </div>
-              <div>
-                <p className="font-display text-sm font-bold text-ink-primary">
+            <div className="h-full min-h-[260px] flex flex-col items-center justify-center p-10 text-center gap-5">
+              <StagingFolioGraphic className="w-52 h-auto" />
+              <div className="space-y-1.5 max-w-sm">
+                <p className="text-[16px] font-semibold text-ink-primary">
                   {t("No sources staged yet")}
                 </p>
-                <p className="text-xs text-ink-muted mt-1">
+                <p className="text-[13px] text-ink-secondary leading-relaxed">
                   {t("Drop files or folders here, or use the buttons above")}
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={browseFiles}
-                  className="px-3 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-strong text-xs font-medium text-ink-primary"
+                  className="px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-[13px] font-semibold transition-colors duration-150"
                 >
                   {t("Add Files")}
                 </button>
                 <button
                   type="button"
                   onClick={browseFolders}
-                  className="px-3 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-strong text-xs font-medium text-ink-primary"
+                  className="px-3.5 py-2 text-[13px] font-medium text-ink-primary hover:text-accent-fg transition-colors duration-150"
                 >
                   {t("Add Folders")}
                 </button>
               </div>
             </div>
           ) : (
-            <div className="rounded-lg border border-line-subtle bg-surface divide-y divide-line-subtle overflow-hidden panel-machined">
+            <div className="bg-surface divide-y divide-line-subtle border-b border-line-subtle">
               {sources.map((item) => (
                 <div
                   key={item.path}
-                  className="flex items-center gap-3 px-3.5 py-2.5 hover:bg-hover transition-colors group"
+                  className="flex items-center gap-3.5 px-6 py-3 hover:bg-hover/60 transition-colors duration-100 group"
                 >
-                  <FileIcon name={item.name} isDir={item.is_dir} size={17} />
+                  <FileIcon name={item.name} isDir={item.is_dir} size={18} />
                   <div className="flex-1 min-w-0">
-                    <div className="text-xs font-medium text-ink-primary truncate">{item.name}</div>
-                    <div className="text-[11px] font-mono text-ink-muted truncate" title={item.path}>
+                    <div className="text-[14px] font-medium text-ink-primary truncate">
+                      {item.name}
+                    </div>
+                    <div className="text-[13px] text-ink-muted truncate" title={item.path}>
                       {item.path}
                     </div>
                   </div>
                   <div className="text-right shrink-0 tabular-nums">
-                    <div className="text-xs font-mono text-ink-secondary">{formatBytes(item.size)}</div>
+                    <div className="text-[13px] font-medium text-ink-secondary">
+                      {formatBytes(item.size)}
+                    </div>
                     {item.is_dir && (
-                      <div className="text-[10px] font-mono text-ink-muted">
+                      <div className="text-[12px] text-ink-muted">
                         {item.file_count} {t("Files")}
                       </div>
                     )}
@@ -377,14 +374,14 @@ export default function CompressPage() {
                   <button
                     type="button"
                     onClick={() => removeSource(item.path)}
-                    className="opacity-60 group-hover:opacity-100 p-1 rounded-sm text-ink-muted hover:text-red-500 transition-colors"
+                    className="opacity-50 group-hover:opacity-100 p-1 text-ink-muted hover:text-red-500 transition-opacity duration-150"
                   >
-                    <X size={13} weight="bold" />
+                    <X size={14} weight="bold" />
                   </button>
                 </div>
               ))}
               {loadingStats && (
-                <div className="px-3.5 py-2 text-xs font-mono text-ink-muted animate-pulse">
+                <div className="px-6 py-3 text-[13px] text-ink-muted animate-pulse">
                   Calculating directory statistics...
                 </div>
               )}
@@ -393,29 +390,29 @@ export default function CompressPage() {
         </div>
 
         {/* Exclusion Patterns Footer */}
-        <div className="bg-surface border-t border-line-subtle px-4 py-2.5 shrink-0">
+        <div className="bg-surface border-t border-line-subtle px-6 py-3 shrink-0">
           <button
             type="button"
             onClick={() => setShowExclusions((v) => !v)}
-            className="w-full flex items-center justify-between text-xs font-medium text-ink-secondary hover:text-ink-primary"
+            className="w-full flex items-center justify-between text-[13px] font-medium text-ink-secondary hover:text-ink-primary transition-colors duration-150"
           >
-            <span className="inline-flex items-center gap-1.5">
-              <Funnel size={13} />
+            <span className="inline-flex items-center gap-2">
+              <Funnel size={14} />
               <span>{t("Exclusion Patterns")}</span>
               {excludePatterns.length > 0 && (
-                <span className="px-1.5 py-0.5 rounded-sm bg-accent-soft text-accent-fg font-mono text-[10px] font-semibold tabular-nums">
-                  {excludePatterns.length}
+                <span className="text-accent-fg font-semibold tabular-nums">
+                  ({excludePatterns.length})
                 </span>
               )}
             </span>
-            <span className="font-mono text-[11px] text-ink-muted">
-              {showExclusions ? "Hide" : "Edit"}
+            <span className="text-ink-muted">
+              {showExclusions ? t("Hide") : t("Edit")}
             </span>
           </button>
 
           {showExclusions && (
-            <div className="mt-2.5 space-y-2">
-              <div className="flex gap-1.5">
+            <div className="mt-3 space-y-2.5">
+              <div className="flex gap-2">
                 <input
                   type="text"
                   value={patternInput}
@@ -428,7 +425,7 @@ export default function CompressPage() {
                     }
                   }}
                   placeholder={t("Add pattern (e.g. *.log)")}
-                  className="flex-1 px-2.5 py-1.5 rounded-md bg-elevated border border-line-subtle text-xs font-mono text-ink-primary focus:outline-none focus:border-accent"
+                  className="flex-1 px-3 py-1.5 rounded-lg bg-elevated border border-line-subtle text-[13px] font-mono text-ink-primary focus:outline-none focus:border-accent"
                 />
                 <button
                   type="button"
@@ -436,13 +433,13 @@ export default function CompressPage() {
                     addExcludePattern(patternInput);
                     setPatternInput("");
                   }}
-                  className="px-3 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-xs font-medium text-ink-primary"
+                  className="px-3.5 py-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary"
                 >
                   {t("Add")}
                 </button>
               </div>
 
-              <div className="flex flex-wrap gap-1">
+              <div className="flex flex-wrap gap-1.5">
                 {COMMON_EXCLUSIONS.map((pat) => {
                   const active = excludePatterns.includes(pat);
                   return (
@@ -450,9 +447,9 @@ export default function CompressPage() {
                       key={pat}
                       type="button"
                       onClick={() => (active ? removeExcludePattern(pat) : addExcludePattern(pat))}
-                      className={`px-2 py-0.5 rounded-sm font-mono text-[11px] border transition-colors ${
+                      className={`px-2.5 py-1 rounded-md font-mono text-[12px] border transition-colors duration-150 ${
                         active
-                          ? "bg-accent-soft border-accent text-accent-fg"
+                          ? "bg-accent-soft border-accent text-accent-fg font-medium"
                           : "bg-elevated border-line-subtle text-ink-muted hover:text-ink-primary"
                       }`}
                     >
@@ -465,11 +462,11 @@ export default function CompressPage() {
                   .map((pat) => (
                     <span
                       key={pat}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-sm bg-accent-soft border border-accent text-accent-fg font-mono text-[11px]"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-accent-soft border border-accent text-accent-fg font-mono text-[12px]"
                     >
                       <span>{pat}</span>
                       <button type="button" onClick={() => removeExcludePattern(pat)}>
-                        <X size={10} />
+                        <X size={11} />
                       </button>
                     </span>
                   ))}
@@ -479,51 +476,49 @@ export default function CompressPage() {
         </div>
       </section>
 
-      {/* Right Panel: Fixed Pro Mastering Console */}
-      <section className="w-full lg:w-[410px] xl:w-[430px] shrink-0 min-h-0 flex flex-col bg-surface">
-        <div className="flex-1 min-h-0 overflow-auto p-4 space-y-4">
+      {/* Right Continuous Inspector Sheet (Separated cleanly by 1px rules) */}
+      <aside className="w-full lg:w-[420px] xl:w-[440px] shrink-0 min-h-0 flex flex-col bg-surface">
+        <div className="flex-1 min-h-0 overflow-auto px-6 py-3.5 divide-y divide-line-subtle">
           {/* Quick Profiles & Presets */}
-          <div className="space-y-2">
+          <div className="pb-3.5 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                {t("Presets")}
-              </span>
+              <span className="text-[13px] font-medium text-ink-secondary">{t("Presets")}</span>
               <button
                 type="button"
                 onClick={() => setSavingPresetOpen((v) => !v)}
-                className="inline-flex items-center gap-1 text-[11px] text-accent-fg hover:underline"
+                className="inline-flex items-center gap-1 text-[13px] font-medium text-accent-fg hover:underline"
               >
-                <BookmarkSimple size={12} />
+                <BookmarkSimple size={13} />
                 <span>{t("Save Preset")}</span>
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-2 rounded-lg border border-line-subtle bg-elevated p-0.5 gap-0.5">
               <button
                 type="button"
                 onClick={() => applyBuiltInProfile("zip")}
-                className="px-2.5 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-[11px] font-medium text-ink-primary whitespace-nowrap truncate"
+                className="px-2.5 py-1.5 rounded-md hover:bg-surface text-[13px] font-medium text-ink-primary transition-colors duration-150 truncate"
               >
                 {t("Balanced ZIP")}
               </button>
               <button
                 type="button"
                 onClick={() => applyBuiltInProfile("7z")}
-                className="px-2.5 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-[11px] font-medium text-ink-primary whitespace-nowrap truncate"
+                className="px-2.5 py-1.5 rounded-md hover:bg-surface text-[13px] font-medium text-ink-primary transition-colors duration-150 truncate"
               >
                 {t("Ultra Compact 7Z")}
               </button>
               <button
                 type="button"
                 onClick={() => applyBuiltInProfile("zst")}
-                className="px-2.5 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-[11px] font-medium text-ink-primary whitespace-nowrap truncate"
+                className="px-2.5 py-1.5 rounded-md hover:bg-surface text-[13px] font-medium text-ink-primary transition-colors duration-150 truncate"
               >
                 {t("Fast TAR.ZST")}
               </button>
               <button
                 type="button"
                 onClick={() => applyBuiltInProfile("targz")}
-                className="px-2.5 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-[11px] font-medium text-ink-primary whitespace-nowrap truncate"
+                className="px-2.5 py-1.5 rounded-md hover:bg-surface text-[13px] font-medium text-ink-primary transition-colors duration-150 truncate"
               >
                 {t("Standard TAR.GZ")}
               </button>
@@ -534,7 +529,7 @@ export default function CompressPage() {
                 {presets.map((name) => (
                   <div
                     key={name}
-                    className="inline-flex items-center rounded-sm border border-line-subtle bg-elevated text-[11px] overflow-hidden"
+                    className="inline-flex items-center rounded-md border border-line-subtle bg-elevated text-[13px] overflow-hidden"
                   >
                     <button
                       type="button"
@@ -543,7 +538,7 @@ export default function CompressPage() {
                           .then(() => addToast(`Loaded preset "${name}"`, "info"))
                           .catch((err) => addToast(String(err), "error"))
                       }
-                      className="px-2 py-1 hover:bg-hover text-ink-primary font-medium"
+                      className="px-2.5 py-1 hover:bg-hover text-ink-primary font-medium"
                     >
                       {name}
                     </button>
@@ -553,7 +548,7 @@ export default function CompressPage() {
                       title={t("Delete Preset")}
                       className="px-1.5 py-1 text-ink-muted hover:text-red-500 border-l border-line-subtle"
                     >
-                      <X size={10} />
+                      <X size={11} />
                     </button>
                   </div>
                 ))}
@@ -561,19 +556,19 @@ export default function CompressPage() {
             )}
 
             {savingPresetOpen && (
-              <form onSubmit={handleSavePreset} className="flex gap-1.5 pt-1">
+              <form onSubmit={handleSavePreset} className="flex gap-2 pt-1">
                 <input
                   type="text"
                   value={presetInput}
                   onChange={(e) => setPresetInput(e.target.value)}
                   placeholder={t("Preset name")}
-                  className="flex-1 px-2.5 py-1.5 rounded-md bg-elevated border border-line-subtle text-xs text-ink-primary focus:outline-none focus:border-accent"
+                  className="flex-1 px-3 py-1.5 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary focus:outline-none focus:border-accent"
                 />
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-accent text-white text-xs font-medium"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-accent text-white text-[13px] font-medium"
                 >
-                  <FloppyDisk size={13} />
+                  <FloppyDisk size={14} />
                   <span>{t("Add")}</span>
                 </button>
               </form>
@@ -581,37 +576,37 @@ export default function CompressPage() {
           </div>
 
           {/* Archive Format */}
-          <div className="space-y-2">
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+          <div className="py-3.5 space-y-2">
+            <label className="block text-[13px] font-medium text-ink-secondary">
               {t("Archive Format")}
             </label>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-4 rounded-lg border border-line-subtle bg-elevated p-0.5 gap-0.5">
               {ARCHIVE_FORMATS.map((f) => (
                 <button
                   key={f.value}
                   type="button"
                   onClick={() => setFormat(f.value)}
-                  className={`py-1.5 rounded-md border font-mono text-xs font-semibold transition-colors ${
+                  className={`py-1.5 rounded-md text-[13px] font-medium transition-colors duration-150 ${
                     format === f.value
-                      ? "border-accent bg-accent-soft text-accent-fg"
-                      : "border-line-subtle bg-elevated text-ink-secondary hover:text-ink-primary"
+                      ? "bg-surface text-accent-fg shadow-sm font-semibold"
+                      : "text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
                   {f.label}
                 </button>
               ))}
             </div>
-            <div className="grid grid-cols-5 gap-1.5">
+            <div className="grid grid-cols-5 rounded-lg border border-line-subtle bg-elevated p-0.5 gap-0.5">
               {STREAM_FORMATS.map((f) => (
                 <button
                   key={f.value}
                   type="button"
                   disabled={sources.length > 0 && !allowSingleStream}
                   onClick={() => setFormat(f.value)}
-                  className={`py-1 rounded-md border font-mono text-[11px] font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                  className={`py-1 rounded-md text-[12px] font-medium transition-colors duration-150 disabled:opacity-40 disabled:cursor-not-allowed ${
                     format === f.value
-                      ? "border-accent bg-accent-soft text-accent-fg"
-                      : "border-line-subtle bg-elevated text-ink-secondary hover:text-ink-primary"
+                      ? "bg-surface text-accent-fg shadow-sm font-semibold"
+                      : "text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
                   {f.label}
@@ -619,27 +614,27 @@ export default function CompressPage() {
               ))}
             </div>
             {sources.length > 0 && !allowSingleStream && isSingleFileStreamFormat(format) && (
-              <p className="text-[11px] text-amber-500 flex items-center gap-1">
-                <WarningCircle size={13} />
+              <p className="text-[12px] text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                <WarningCircle size={14} />
                 <span>{t("Single-file stream formats only support compressing a single file")}</span>
               </p>
             )}
           </div>
 
           {/* Compression Level */}
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+          <div className="py-3.5 space-y-2">
+            <label className="block text-[13px] font-medium text-ink-secondary">
               {t("Compression Level")}
             </label>
-            <div className="grid grid-cols-5 rounded-md border border-line-subtle bg-elevated p-0.5 gap-0.5">
+            <div className="grid grid-cols-5 rounded-lg border border-line-subtle bg-elevated p-0.5 gap-0.5">
               {LEVELS.map((lvl) => (
                 <button
                   key={lvl.value}
                   type="button"
                   onClick={() => setLevel(lvl.value)}
-                  className={`py-1.5 rounded-sm text-[11px] font-medium transition-colors ${
+                  className={`py-1.5 rounded-md text-[12.5px] font-medium transition-colors duration-150 ${
                     level === lvl.value
-                      ? "bg-surface text-accent-fg shadow-sm"
+                      ? "bg-surface text-accent-fg shadow-sm font-semibold"
                       : "text-ink-secondary hover:text-ink-primary"
                   }`}
                 >
@@ -649,17 +644,17 @@ export default function CompressPage() {
             </div>
           </div>
 
-          {/* Codec Method + Full-Core Thread Slider */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Method + Full-Core Thread Slider */}
+          <div className="py-3.5 grid grid-cols-1 sm:grid-cols-2 gap-4">
             {format === "zip" && (
               <div className="space-y-1.5">
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                <label className="block text-[13px] font-medium text-ink-secondary">
                   {t("Compression Method")}
                 </label>
                 <select
                   value={zipMethod}
                   onChange={(e) => setZipMethod(e.target.value as ZipCompressionMethod)}
-                  className="w-full px-3 py-2 rounded-md bg-elevated border border-line-subtle text-xs text-ink-primary focus:outline-none focus:border-accent"
+                  className="w-full px-3 py-2 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary focus:outline-none focus:border-accent"
                 >
                   {ZIP_METHODS.map((m) => (
                     <option key={m.value} value={m.value}>
@@ -670,22 +665,22 @@ export default function CompressPage() {
               </div>
             )}
 
-            <div className={`space-y-1.5 ${format !== "zip" ? "sm:col-span-2" : ""}`}>
+            <div className={`space-y-2 ${format !== "zip" ? "sm:col-span-2" : ""}`}>
               <div className="flex items-center justify-between gap-2">
-                <label className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                <label className="text-[13px] font-medium text-ink-secondary">
                   {t("Thread Count")}
                 </label>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-mono font-bold text-ink-primary tabular-nums">
+                <div className="flex items-center gap-2">
+                  <span className="text-[13px] font-semibold text-ink-primary tabular-nums">
                     {effectiveThreads}T
                   </span>
                   {supportsThreads && effectiveThreads < maxThreads && (
                     <button
                       type="button"
                       onClick={() => setThreads(maxThreads)}
-                      className="px-1.5 py-0.5 rounded-sm bg-accent-soft text-accent-fg font-mono text-[10px] font-semibold hover:opacity-90"
+                      className="text-[12px] font-semibold text-accent-fg hover:underline"
                     >
-                      MAX
+                      {t("Max")}
                     </button>
                   )}
                 </div>
@@ -704,26 +699,25 @@ export default function CompressPage() {
 
           {/* Encryption */}
           {supportsPassword && (
-            <div className="rounded-lg border border-line-subtle bg-elevated/60 p-3 space-y-2.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                <LockKey size={13} />
-                <span>{t("Encryption")}</span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="py-3.5 space-y-2">
+              <label className="block text-[13px] font-medium text-ink-secondary">
+                {t("Encryption")}
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="relative">
                   <input
                     type={showPassword ? "text" : "password"}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={t("Password (optional)")}
-                    className="w-full pl-2.5 pr-8 py-1.5 rounded-md bg-surface border border-line-subtle text-xs text-ink-primary focus:outline-none focus:border-accent"
+                    className="w-full pl-3 pr-8 py-2 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary focus:outline-none focus:border-accent"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((v) => !v)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
                   >
-                    {showPassword ? <EyeSlash size={13} /> : <Eye size={13} />}
+                    {showPassword ? <EyeSlash size={14} /> : <Eye size={14} />}
                   </button>
                 </div>
                 <input
@@ -732,14 +726,14 @@ export default function CompressPage() {
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder={t("Confirm Password")}
                   disabled={!password}
-                  className="w-full px-2.5 py-1.5 rounded-md bg-surface border border-line-subtle text-xs text-ink-primary focus:outline-none focus:border-accent disabled:opacity-50"
+                  className="w-full px-3 py-2 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary focus:outline-none focus:border-accent disabled:opacity-50"
                 />
               </div>
               {passwordMismatch && (
-                <p className="text-[11px] text-red-500">{t("Passwords do not match")}</p>
+                <p className="text-[12px] text-red-500">{t("Passwords do not match")}</p>
               )}
               {format === "seven_zip" && (
-                <div className="flex items-center justify-between gap-2 text-xs text-ink-primary pt-0.5">
+                <div className="flex items-center justify-between gap-2 text-[13px] text-ink-primary pt-1">
                   <span>{t("Encrypt File Names")}</span>
                   <Switch
                     checked={encryptNames}
@@ -753,20 +747,20 @@ export default function CompressPage() {
           )}
 
           {/* Split Volumes & SFX */}
-          <div className="space-y-2.5">
+          <div className="pt-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+              <label className="text-[13px] font-medium text-ink-secondary">
                 {t("Split Volume")}
               </label>
               <button
                 type="button"
                 onClick={() => setCustomSplit((v) => !v)}
-                className="text-[11px] text-accent-fg hover:underline"
+                className="text-[13px] font-medium text-accent-fg hover:underline"
               >
                 {t("Custom")}
               </button>
             </div>
-            <div className="grid grid-cols-5 gap-1">
+            <div className="grid grid-cols-5 rounded-lg border border-line-subtle bg-elevated p-0.5 gap-0.5">
               {SPLIT_PRESETS.map((p) => {
                 const active = !customSplit && splitVolume === p.value;
                 return (
@@ -777,10 +771,10 @@ export default function CompressPage() {
                       setCustomSplit(false);
                       setSplitVolume(p.value);
                     }}
-                    className={`py-1 rounded-sm border text-[11px] font-medium transition-colors ${
+                    className={`py-1 rounded-md text-[12px] font-medium transition-colors duration-150 ${
                       active
-                        ? "border-accent bg-accent-soft text-accent-fg"
-                        : "border-line-subtle bg-elevated text-ink-secondary hover:text-ink-primary"
+                        ? "bg-surface text-accent-fg shadow-sm font-semibold"
+                        : "text-ink-secondary hover:text-ink-primary"
                     }`}
                   >
                     {p.value === "" ? t("Off") : p.label}
@@ -794,11 +788,11 @@ export default function CompressPage() {
                 value={splitVolume}
                 onChange={(e) => setSplitVolume(e.target.value)}
                 placeholder="e.g. 250MB or 2GB"
-                className="w-full px-3 py-1.5 rounded-md bg-elevated border border-line-subtle text-xs font-mono text-ink-primary focus:outline-none focus:border-accent"
+                className="w-full px-3 py-2 rounded-lg bg-elevated border border-line-subtle text-[13px] font-mono text-ink-primary focus:outline-none focus:border-accent"
               />
             )}
 
-            <div className="flex items-center justify-between gap-2 pt-1 text-xs text-ink-primary">
+            <div className="flex items-center justify-between gap-2 pt-2 text-[13px] text-ink-primary">
               <span>{t("Self-Extracting (.exe)")}</span>
               <Switch
                 checked={sfx}
@@ -808,31 +802,31 @@ export default function CompressPage() {
               />
             </div>
             {systemInfo && !systemInfo.sfx_available && (
-              <p className="text-[11px] text-ink-muted">
-                Build <code>sfx-stub</code> alongside FastZIP to enable SFX creation.
+              <p className="text-[12px] text-ink-muted">
+                Build sfx-stub alongside FastZIP to enable SFX creation.
               </p>
             )}
           </div>
         </div>
 
-        {/* Sticky Bottom Launch Bar */}
-        <div className="p-3.5 border-t border-line-subtle bg-elevated/60 space-y-2.5 shrink-0">
-          <div className="space-y-1">
-            <label className="block text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
+        {/* Sticky Bottom Output & Launch Footer */}
+        <div className="px-6 py-4 border-t border-line-subtle bg-canvas/55 space-y-3 shrink-0">
+          <div className="space-y-1.5">
+            <label className="block text-[13px] font-medium text-ink-secondary">
               {t("Output Path")}
             </label>
-            <div className="flex gap-1.5">
+            <div className="flex gap-2">
               <input
                 type="text"
                 value={outputPath}
                 onChange={(e) => setOutputPath(e.target.value, true)}
                 placeholder="C:\path\to\archive.zip"
-                className="flex-1 px-2.5 py-1.5 rounded-md bg-surface border border-line-subtle text-xs font-mono text-ink-primary focus:outline-none focus:border-accent"
+                className="flex-1 px-3 py-2 rounded-lg bg-surface border border-line-subtle text-[13px] text-ink-primary focus:outline-none focus:border-accent"
               />
               <button
                 type="button"
                 onClick={browseOutput}
-                className="px-2.5 py-1.5 rounded-md bg-surface hover:bg-hover border border-line-subtle text-xs font-medium text-ink-primary shrink-0"
+                className="px-3 py-2 rounded-lg bg-surface hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary shrink-0 transition-colors duration-150"
               >
                 {t("Save As")}
               </button>
@@ -843,19 +837,19 @@ export default function CompressPage() {
             type="button"
             onClick={startCompression}
             disabled={sources.length === 0 || !outputPath.trim() || passwordMismatch}
-            className="w-full inline-flex items-center justify-between gap-2 py-2.5 px-3.5 rounded-md bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50 disabled:cursor-not-allowed transition-colors active:scale-[0.98]"
+            className="w-full inline-flex items-center justify-between gap-2 py-2.5 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-[14px] font-semibold disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150 active:scale-[0.98]"
           >
             <span className="inline-flex items-center gap-2">
-              <Play size={14} weight="fill" />
+              <Play size={15} weight="fill" />
               <span>{t("Start Compression")}</span>
             </span>
-            <span className="font-mono text-[11px] px-1.5 py-0.5 rounded-sm bg-black/20 text-white/95 tabular-nums">
-              {formatLabel(format)} · {effectiveThreads}T
-              {sources.length > 0 ? ` · ${formatBytes(totalSize)}` : ""}
+            <span className="text-[13px] font-medium text-white/90 tabular-nums">
+              {formatLabel(format)} {effectiveThreads}T
+              {sources.length > 0 ? `, ${formatBytes(totalSize)}` : ""}
             </span>
           </button>
         </div>
-      </section>
+      </aside>
     </div>
   );
 }

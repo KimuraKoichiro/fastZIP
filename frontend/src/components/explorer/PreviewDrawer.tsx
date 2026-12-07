@@ -37,18 +37,17 @@ export default function PreviewDrawer({
   };
 
   return (
-    <div className="w-[420px] xl:w-[480px] shrink-0 border-l border-line-subtle bg-surface flex flex-col min-h-0">
-      {/* Header */}
-      <div className="px-3.5 py-2.5 border-b border-line-subtle flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <FileIcon name={basename(targetPath)} isDir={false} size={17} />
+    <aside className="w-[420px] xl:w-[460px] shrink-0 border-l border-line-subtle bg-surface flex flex-col min-h-0">
+      <div className="px-5 py-3.5 border-b border-line-subtle flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <FileIcon name={basename(targetPath)} isDir={false} size={18} />
           <div className="min-w-0">
-            <div className="text-xs font-display font-semibold text-ink-primary truncate" title={targetPath}>
+            <div className="text-[14px] font-semibold text-ink-primary truncate" title={targetPath}>
               {basename(targetPath)}
             </div>
-            <div className="text-[11px] text-ink-muted truncate font-mono">
+            <div className="text-[12px] text-ink-muted truncate tabular-nums">
               {preview
-                ? `${preview.kind.toUpperCase()} · ${formatBytes(preview.total_size ?? preview.preview_bytes)}${
+                ? `${preview.kind.toUpperCase()}, ${formatBytes(preview.total_size ?? preview.preview_bytes)}${
                     preview.truncated ? ` (${t("Preview truncated")})` : ""
                   }`
                 : targetPath}
@@ -56,15 +55,15 @@ export default function PreviewDrawer({
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {(preview?.text_content || preview?.hex_dump) && (
             <button
               type="button"
               onClick={copyContent}
               title={t("Copy")}
-              className="p-1.5 rounded-md text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors"
+              className="p-1.5 rounded-md text-ink-secondary hover:text-ink-primary hover:bg-elevated transition-colors duration-150"
             >
-              {copied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+              {copied ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" /> : <Copy size={15} />}
             </button>
           )}
           {targetPath && (
@@ -72,7 +71,7 @@ export default function PreviewDrawer({
               type="button"
               onClick={() => onExtractOne(targetPath)}
               title={t("Extract this file")}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-accent-soft text-accent-fg text-[11px] font-medium hover:opacity-90"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-accent-soft text-accent-fg text-[12px] font-semibold hover:opacity-90 transition-opacity duration-150"
             >
               <Export size={13} />
               <span>{t("Extract this file")}</span>
@@ -81,27 +80,26 @@ export default function PreviewDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-md text-ink-muted hover:text-ink-primary hover:bg-hover"
+            className="p-1.5 rounded-md text-ink-muted hover:text-ink-primary hover:bg-elevated transition-colors duration-150"
           >
             <X size={14} weight="bold" />
           </button>
         </div>
       </div>
 
-      {/* Body */}
-      <div className="flex-1 min-h-0 overflow-auto p-3.5 bg-canvas">
+      <div className="flex-1 min-h-0 overflow-auto p-5 bg-canvas/40">
         {loading && (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="h-4 w-3/4 rounded bg-elevated animate-pulse" />
             <div className="h-4 w-full rounded bg-elevated animate-pulse" />
             <div className="h-4 w-5/6 rounded bg-elevated animate-pulse" />
             <div className="h-4 w-2/3 rounded bg-elevated animate-pulse" />
-            <p className="text-xs text-ink-muted pt-2">{t("Loading preview...")}</p>
+            <p className="text-[13px] text-ink-muted pt-2">{t("Loading preview...")}</p>
           </div>
         )}
 
         {!loading && error && (
-          <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-500 flex items-start gap-2">
+          <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3.5 text-[13px] text-red-500 flex items-start gap-2">
             <WarningCircle size={16} className="shrink-0 mt-0.5" />
             <span className="break-words">{error}</span>
           </div>
@@ -118,17 +116,17 @@ export default function PreviewDrawer({
         )}
 
         {!loading && !error && preview?.kind === "text" && preview.text_content !== null && (
-          <pre className="text-xs font-mono leading-relaxed text-ink-primary whitespace-pre-wrap break-words bg-surface border border-line-subtle rounded-lg p-3 select-text">
+          <pre className="text-[12.5px] font-mono leading-relaxed text-ink-primary whitespace-pre-wrap break-words bg-surface border border-line-subtle rounded-lg p-4 select-text">
             {preview.text_content}
           </pre>
         )}
 
         {!loading && !error && preview?.kind === "binary" && preview.hex_dump && (
-          <pre className="text-[11px] font-mono leading-relaxed text-ink-secondary whitespace-pre bg-surface border border-line-subtle rounded-lg p-3 overflow-x-auto select-text">
+          <pre className="text-[12px] font-mono leading-relaxed text-ink-secondary whitespace-pre bg-surface border border-line-subtle rounded-lg p-4 overflow-x-auto select-text">
             {preview.hex_dump}
           </pre>
         )}
       </div>
-    </div>
+    </aside>
   );
 }

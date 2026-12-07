@@ -5,7 +5,7 @@ import { useLogStore, type LogLevel } from "../state/logStore";
 import { useI18n } from "../hooks/useI18n";
 import Switch from "../components/Switch";
 
-const LOG_ROW_HEIGHT = 28;
+const LOG_ROW_HEIGHT = 32;
 
 export default function LogsPage() {
   const { t } = useI18n();
@@ -59,27 +59,27 @@ export default function LogsPage() {
     });
   };
 
-  const levelBadge = (level: LogLevel) => {
+  const levelColor = (level: LogLevel) => {
     if (level === "error") return "text-red-500";
-    if (level === "warn") return "text-amber-500";
-    if (level === "success") return "text-emerald-500";
+    if (level === "warn") return "text-amber-600 dark:text-amber-400";
+    if (level === "success") return "text-emerald-600 dark:text-emerald-400";
     return "text-accent-fg";
   };
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col bg-canvas">
-      <div className="bg-surface border-b border-line-subtle px-5 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 flex-wrap">
-          <h2 className="font-display text-sm font-bold text-ink-primary">{t("Activity Logs")}</h2>
-          <div className="flex rounded-md border border-line-subtle bg-elevated p-0.5 text-[11px]">
+    <div className="flex-1 min-h-0 flex flex-col bg-surface">
+      <div className="border-b border-line-subtle px-6 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-5 flex-wrap">
+          <h2 className="text-[16px] font-semibold text-ink-primary">{t("Activity Logs")}</h2>
+          <div className="flex rounded-lg border border-line-subtle bg-elevated p-0.5 text-[13px]">
             {(["all", "info", "success", "warn", "error"] as const).map((lvl) => (
               <button
                 key={lvl}
                 type="button"
                 onClick={() => setLevelFilter(lvl)}
-                className={`px-2 py-1 rounded-sm font-medium capitalize transition-colors ${
+                className={`px-2.5 py-1 rounded-md font-medium transition-colors duration-150 ${
                   levelFilter === lvl
-                    ? "bg-surface text-accent-fg shadow-sm"
+                    ? "bg-surface text-accent-fg shadow-sm font-semibold"
                     : "text-ink-secondary hover:text-ink-primary"
                 }`}
               >
@@ -89,31 +89,31 @@ export default function LogsPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-4">
           <div className="relative">
             <MagnifyingGlass
-              size={13}
-              className="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-muted"
+              size={14}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted"
             />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t("Search logs...")}
-              className="w-44 pl-7 pr-6 py-1 rounded-md bg-elevated border border-line-subtle text-xs text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
+              className="w-48 pl-8 pr-7 py-1.5 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
             />
             {search && (
               <button
                 type="button"
                 onClick={() => setSearch("")}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
               >
-                <X size={11} />
+                <X size={12} />
               </button>
             )}
           </div>
 
-          <div className="inline-flex items-center gap-2 text-xs text-ink-secondary">
+          <div className="inline-flex items-center gap-2 text-[13px] text-ink-secondary">
             <span>{t("Auto-scroll")}</span>
             <Switch checked={autoScroll} onChange={setAutoScroll} ariaLabel={t("Auto-scroll")} />
           </div>
@@ -122,32 +122,32 @@ export default function LogsPage() {
             type="button"
             onClick={copyAll}
             disabled={filtered.length === 0}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-xs text-ink-secondary disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-secondary hover:text-ink-primary disabled:opacity-40 transition-colors duration-150"
           >
-            {copied ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+            {copied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
             <span>{copied ? t("Copied") : t("Copy All")}</span>
           </button>
 
           <button
             type="button"
             onClick={clearLogs}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-xs text-ink-secondary hover:text-red-500"
+            className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink-secondary hover:text-red-500 transition-colors duration-150"
           >
-            <Trash size={12} />
+            <Trash size={14} />
             <span>{t("Clear")}</span>
           </button>
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 p-4 flex flex-col">
+      <div className="flex-1 min-h-0 flex flex-col">
         {filtered.length === 0 ? (
-          <div className="p-10 text-center text-xs text-ink-muted">
+          <div className="p-12 text-center text-[14px] text-ink-muted">
             {t("No log entries yet.")}
           </div>
         ) : (
           <div
             ref={containerRef}
-            className="flex-1 min-h-0 overflow-auto rounded-lg border border-line-subtle bg-surface font-mono text-xs panel-machined"
+            className="flex-1 min-h-0 overflow-auto bg-surface font-mono text-[12.5px]"
           >
             <div
               style={{
@@ -170,15 +170,15 @@ export default function LogsPage() {
                       height: `${vRow.size}px`,
                       transform: `translateY(${vRow.start}px)`,
                     }}
-                    className="flex items-center gap-3 px-3.5 border-b border-line-subtle hover:bg-hover/60 transition-colors"
+                    className="flex items-center gap-4 px-6 border-b border-line-subtle hover:bg-hover/50 transition-colors duration-100"
                   >
-                    <span className="text-ink-muted shrink-0 tabular-nums text-[11px]">
+                    <span className="text-ink-muted shrink-0 tabular-nums">
                       {entry.time.toLocaleTimeString()}
                     </span>
-                    <span className={`shrink-0 w-16 font-semibold uppercase text-[11px] ${levelBadge(entry.level)}`}>
+                    <span className={`shrink-0 w-16 font-semibold ${levelColor(entry.level)}`}>
                       {entry.level}
                     </span>
-                    <span className="shrink-0 px-1.5 py-0.5 rounded-sm bg-elevated border border-line-subtle text-[10px] text-ink-muted">
+                    <span className="shrink-0 w-20 text-ink-secondary truncate">
                       {entry.source}
                     </span>
                     <span className="text-ink-primary truncate select-text" title={entry.message}>

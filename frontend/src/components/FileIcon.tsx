@@ -30,7 +30,7 @@ export default function FileIcon({
   size?: number;
 }) {
   if (isDir) {
-    return <Folder size={size} weight="duotone" className="text-amber-500 shrink-0" />;
+    return <Folder size={size} weight="duotone" className="text-amber-600 dark:text-amber-400 shrink-0" />;
   }
 
   if (isArchivePath(name)) {
@@ -39,19 +39,19 @@ export default function FileIcon({
 
   const ext = name.split(".").pop()?.toLowerCase() ?? "";
   if (ext === "pdf") {
-    return <FilePdf size={size} weight="duotone" className="text-rose-500 shrink-0" />;
+    return <FilePdf size={size} weight="duotone" className="text-rose-600 dark:text-rose-400 shrink-0" />;
   }
   if (CODE_EXTS.has(ext)) {
-    return <FileCode size={size} weight="duotone" className="text-cyan-600 dark:text-cyan-400 shrink-0" />;
+    return <FileCode size={size} weight="duotone" className="text-teal-700 dark:text-teal-300 shrink-0" />;
   }
   if (IMG_EXTS.has(ext)) {
-    return <FileImage size={size} weight="duotone" className="text-emerald-600 dark:text-emerald-400 shrink-0" />;
+    return <FileImage size={size} weight="duotone" className="text-emerald-700 dark:text-emerald-400 shrink-0" />;
   }
   if (AUDIO_EXTS.has(ext)) {
-    return <FileAudio size={size} weight="duotone" className="text-teal-500 shrink-0" />;
+    return <FileAudio size={size} weight="duotone" className="text-ink-secondary shrink-0" />;
   }
   if (VIDEO_EXTS.has(ext)) {
-    return <FileVideo size={size} weight="duotone" className="text-orange-500 shrink-0" />;
+    return <FileVideo size={size} weight="duotone" className="text-amber-700 dark:text-amber-400 shrink-0" />;
   }
   if (TEXT_EXTS.has(ext)) {
     return <FileText size={size} weight="duotone" className="text-ink-secondary shrink-0" />;

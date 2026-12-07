@@ -17,15 +17,15 @@ export default function Switch({
       aria-label={ariaLabel}
       disabled={disabled}
       onClick={() => !disabled && onChange(!checked)}
-      className={`relative inline-flex h-[18px] w-[32px] shrink-0 items-center rounded-full border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 disabled:opacity-40 disabled:cursor-not-allowed ${
+      className={`relative inline-flex h-[20px] w-[36px] shrink-0 items-center rounded-full border transition-[background-color,border-color] duration-150 ease-studio focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-40 disabled:cursor-not-allowed ${
         checked
           ? "bg-accent border-accent"
           : "bg-elevated border-line-strong hover:border-ink-muted"
       }`}
     >
       <span
-        className={`pointer-events-none inline-block h-[12px] w-[12px] transform rounded-full bg-white shadow-sm transition-transform duration-150 ${
-          checked ? "translate-x-[16px]" : "translate-x-[2px]"
+        className={`pointer-events-none inline-block h-[14px] w-[14px] transform rounded-full bg-white shadow-sm transition-transform duration-150 ease-studio ${
+          checked ? "translate-x-[18px]" : "translate-x-[2px]"
         }`}
       />
     </button>

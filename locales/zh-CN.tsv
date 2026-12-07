@@ -211,3 +211,31 @@ Payload Size	测试载荷
 Speed Lab	速度实验室
 Hardware Matrix	硬件与编解码矩阵
 Auto (All Cores)	自动（全核心）
+Pack, inspect, and verify at native speed.	原生极速打包、预览与校验。
+Drop an archive anywhere to inspect without extracting, or open files to build a new archive.	拖放压缩包即可免解压直接浏览，或添加文件快速制作归档。
+Drop or browse an archive	拖放或点击打开压缩包
+Parallel runtime	并行引擎
+logical cores	逻辑核心
+memory-mapped ZIP	内存映射 ZIP
+zero-copy split volumes	零拷贝分卷
+Measure every codec on this machine	实测当前主机全编解码器性能
+Compare throughput and compression ratio across ZIP, 7Z, Zstandard, GZIP, BZip2, XZ, and LZ4.	横向对比 ZIP、7Z、Zstandard、GZIP、BZip2、XZ 与 LZ4 的吞吐与压缩比。
+threads	线程
+payload	测试载荷
+test cases	组基准测试
+selected	项已选
+staged	项已添加
+Extract	解压
+Archive	压缩包
+Modified	修改时间
+Hide	收起
+Edit	编辑
+Max	最大
+Level	级别
+Time	耗时
+Format	格式
+Speed	吞吐速度
+Select files or folders to archive	选择要打包的文件或文件夹
+Sort by speed	按速度排序
+Sort by ratio	按压缩比排序
+Sort by format	按格式排序

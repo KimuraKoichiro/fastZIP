@@ -9,16 +9,10 @@ import {
   Sun,
   Moon,
   Desktop,
-  CircleNotch,
-  FolderOpen,
-  FileArchive,
-  HardDrives,
-  ListChecks,
-  Gauge,
   TerminalWindow,
   GearSix,
 } from "@phosphor-icons/react";
-import appIcon from "../assets/fastzip-icon.png";
+import { FastZipMark } from "./StudioArtwork";
 import { useUIStore } from "../state/uiStore";
 import { useSettingsStore } from "../state/settingsStore";
 import { useTaskStore } from "../state/taskStore";
@@ -29,12 +23,12 @@ import { tauriInvoke } from "../lib/tauri";
 import { basename } from "../lib/format";
 import type { PageKey, ThemeMode } from "../types";
 
-const NAV_ITEMS: { key: PageKey; labelKey: string; Icon: typeof FolderOpen }[] = [
-  { key: "explorer", labelKey: "Explorer", Icon: FolderOpen },
-  { key: "compress", labelKey: "Compress", Icon: FileArchive },
-  { key: "files", labelKey: "File Manager", Icon: HardDrives },
-  { key: "tasks", labelKey: "Tasks", Icon: ListChecks },
-  { key: "benchmark", labelKey: "Benchmark", Icon: Gauge },
+const NAV_ITEMS: { key: PageKey; labelKey: string }[] = [
+  { key: "explorer", labelKey: "Explorer" },
+  { key: "compress", labelKey: "Compress" },
+  { key: "files", labelKey: "File Manager" },
+  { key: "tasks", labelKey: "Tasks" },
+  { key: "benchmark", labelKey: "Benchmark" },
 ];
 
 export default function TitleBar() {
@@ -71,7 +65,7 @@ export default function TitleBar() {
   }, [win]);
 
   const cycleTheme = async () => {
-    const order: ThemeMode[] = ["dark", "light", "system"];
+    const order: ThemeMode[] = ["light", "dark", "system"];
     const next = order[(order.indexOf(theme) + 1) % order.length];
     setTheme(next);
     await tauriInvoke("set_theme", { theme: next }).catch(() => {});
@@ -86,13 +80,13 @@ export default function TitleBar() {
     <header
       data-tauri-drag-region
       onDoubleClick={toggleMaximize}
-      className="h-12 bg-surface border-b border-line-subtle flex items-center justify-between gap-2 px-3 select-none shrink-0"
+      className="h-14 bg-surface border-b border-line-subtle grid grid-cols-[1fr_auto_1fr] items-center gap-4 px-5 select-none shrink-0"
     >
-      {/* Left: Brand Identity + Active Archive Chip */}
-      <div className="flex items-center gap-2.5 min-w-0 shrink-0">
-        <div className="flex items-center gap-2 pointer-events-none">
-          <img src={appIcon} alt="FastZIP" className="w-5 h-5 rounded-sm object-contain shrink-0" />
-          <span className="font-display text-[13.5px] font-bold tracking-tight text-ink-primary whitespace-nowrap">
+      {/* Left: Architectural Wordmark + Active Archive */}
+      <div className="flex items-center gap-3 min-w-0 shrink-0">
+        <div className="flex items-center gap-2.5 pointer-events-none text-ink-primary">
+          <FastZipMark size={21} />
+          <span className="font-display text-[17px] font-bold tracking-[-0.03em] whitespace-nowrap">
             FastZIP
           </span>
         </div>
@@ -101,9 +95,10 @@ export default function TitleBar() {
           <div
             data-tauri-drag-region="false"
             onDoubleClick={(e) => e.stopPropagation()}
-            className="hidden lg:inline-flex items-center gap-1.5 pl-2 pr-1 h-6 rounded-sm bg-elevated border border-line-subtle max-w-[190px]"
+            className="hidden lg:inline-flex items-center gap-1.5 text-[13px] text-ink-secondary min-w-0 max-w-[200px]"
           >
-            <span className="font-mono text-[11px] text-ink-secondary truncate" title={archivePath}>
+            <span className="text-line-strong">/</span>
+            <span className="truncate" title={archivePath}>
               {basename(archivePath)}
             </span>
             <button
@@ -111,58 +106,52 @@ export default function TitleBar() {
               onClick={closeArchive}
               title={t("Close Archive")}
               aria-label={t("Close Archive")}
-              className="p-0.5 rounded-sm text-ink-muted hover:text-ink-primary hover:bg-hover transition-colors"
+              className="p-0.5 rounded text-ink-muted hover:text-ink-primary transition-colors duration-150"
             >
-              <X size={11} weight="bold" />
+              <X size={12} weight="bold" />
             </button>
           </div>
         )}
       </div>
 
-      {/* Center: Segmented Precision Navigation Rail */}
+      {/* Center: Borderless Single-Line Navigation Links */}
       <nav
-        aria-label="Primary Navigation"
+        aria-label="Primary navigation"
         onDoubleClick={(e) => e.stopPropagation()}
         data-tauri-drag-region="false"
-        className="flex items-center gap-0.5 bg-elevated/90 border border-line-subtle rounded-lg p-0.5 shrink-0"
+        className="flex items-center h-full gap-6 shrink-0"
       >
-        {NAV_ITEMS.map(({ key, labelKey, Icon }) => {
+        {NAV_ITEMS.map(({ key, labelKey }) => {
           const active = activePage === key;
           return (
             <button
               key={key}
               type="button"
               onClick={() => setPage(key)}
-              className={`relative h-[30px] px-2.5 rounded-md flex items-center gap-1.5 text-[12px] font-medium whitespace-nowrap transition-colors ${
+              className={`relative h-full inline-flex items-center gap-1.5 text-[14px] whitespace-nowrap transition-colors duration-150 ease-studio ${
                 active
-                  ? "bg-surface text-ink-primary border border-line-subtle shadow-sm"
-                  : "border border-transparent text-ink-secondary hover:text-ink-primary hover:bg-hover/70"
+                  ? "font-semibold text-ink-primary"
+                  : "font-medium text-ink-secondary hover:text-ink-primary"
               }`}
             >
-              <Icon
-                size={14}
-                weight={active ? "fill" : "regular"}
-                className={active ? "text-accent" : "shrink-0"}
-              />
               <span>{t(labelKey)}</span>
 
               {key === "compress" && sources.length > 0 && (
-                <span className="px-1 py-px rounded-sm bg-accent-soft text-accent-fg font-mono text-[10px] font-semibold tabular-nums">
+                <span className="text-[12px] font-semibold text-accent-fg tabular-nums">
                   {sources.length}
                 </span>
               )}
 
               {key === "tasks" && runningTasks.length > 0 && (
-                <span className="inline-flex items-center gap-1 px-1 py-px rounded-sm bg-accent-soft text-accent-fg font-mono text-[10px] font-semibold tabular-nums">
-                  <CircleNotch size={10} weight="bold" className="animate-spin" />
-                  <span>{runningTasks.length}</span>
+                <span className="text-[12px] font-semibold text-accent-fg tabular-nums">
+                  {runningTasks.length}
                 </span>
               )}
 
               {active && (
                 <span
                   aria-hidden="true"
-                  className="absolute -bottom-[1px] left-2.5 right-2.5 h-[2px] rounded-full bg-accent"
+                  className="absolute bottom-[-1px] left-0 right-0 h-[2px] bg-accent"
                 />
               )}
             </button>
@@ -170,9 +159,9 @@ export default function TitleBar() {
         })}
       </nav>
 
-      {/* Right: Command Palette + Logs + Settings + Theme + Window Controls */}
+      {/* Right: Search, Utility Icons, Theme Switch & Window Controls */}
       <div
-        className="flex items-center h-full gap-1 shrink-0"
+        className="flex items-center justify-self-end h-full gap-1 shrink-0"
         onDoubleClick={(e) => e.stopPropagation()}
         data-tauri-drag-region="false"
       >
@@ -180,10 +169,10 @@ export default function TitleBar() {
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
           title={`${t("Command Palette")} (Ctrl+K)`}
-          className="hidden md:inline-flex items-center gap-1.5 px-2.5 h-7 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-[11px] text-ink-muted hover:text-ink-primary transition-colors mr-0.5"
+          className="hidden md:inline-flex items-center gap-1.5 px-2.5 h-8 rounded-md text-[13px] text-ink-secondary hover:text-ink-primary hover:bg-elevated transition-[color,background-color] duration-150 ease-studio mr-1"
         >
-          <MagnifyingGlass size={12} weight="bold" />
-          <kbd className="font-mono text-[10px] text-ink-secondary">Ctrl+K</kbd>
+          <MagnifyingGlass size={14} />
+          <span className="text-ink-muted tabular-nums">Ctrl+K</span>
         </button>
 
         <button
@@ -191,13 +180,13 @@ export default function TitleBar() {
           onClick={() => setPage("logs")}
           title={`${t("Logs")} (Ctrl+6)`}
           aria-label={t("Logs")}
-          className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors ${
+          className={`w-8 h-8 rounded-md flex items-center justify-center transition-[color,background-color] duration-150 ease-studio ${
             activePage === "logs"
-              ? "bg-accent-soft text-accent-fg border border-accent/25"
-              : "text-ink-secondary hover:text-ink-primary hover:bg-hover"
+              ? "bg-accent-soft text-accent-fg"
+              : "text-ink-secondary hover:text-ink-primary hover:bg-elevated"
           }`}
         >
-          <TerminalWindow size={15} weight={activePage === "logs" ? "fill" : "regular"} />
+          <TerminalWindow size={16} weight={activePage === "logs" ? "fill" : "regular"} />
         </button>
 
         <button
@@ -205,13 +194,13 @@ export default function TitleBar() {
           onClick={() => setPage("settings")}
           title={`${t("Settings")} (Ctrl+7)`}
           aria-label={t("Settings")}
-          className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors ${
+          className={`w-8 h-8 rounded-md flex items-center justify-center transition-[color,background-color] duration-150 ease-studio ${
             activePage === "settings"
-              ? "bg-accent-soft text-accent-fg border border-accent/25"
-              : "text-ink-secondary hover:text-ink-primary hover:bg-hover"
+              ? "bg-accent-soft text-accent-fg"
+              : "text-ink-secondary hover:text-ink-primary hover:bg-elevated"
           }`}
         >
-          <GearSix size={15} weight={activePage === "settings" ? "fill" : "regular"} />
+          <GearSix size={16} weight={activePage === "settings" ? "fill" : "regular"} />
         </button>
 
         <button
@@ -219,25 +208,25 @@ export default function TitleBar() {
           onClick={cycleTheme}
           title={`${t("Appearance")}: ${theme}`}
           aria-label={t("Appearance")}
-          className="w-7 h-7 rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors"
+          className="w-8 h-8 rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-elevated transition-[color,background-color] duration-150 ease-studio"
         >
           {theme === "dark" ? (
-            <Moon size={15} weight="duotone" />
+            <Moon size={16} weight="regular" />
           ) : theme === "light" ? (
-            <Sun size={15} weight="duotone" />
+            <Sun size={16} weight="regular" />
           ) : (
-            <Desktop size={15} weight="duotone" />
+            <Desktop size={16} weight="regular" />
           )}
         </button>
 
-        <div className="w-px h-4 bg-line-subtle mx-1" />
+        <div className="w-px h-4 bg-line-subtle mx-1.5" />
 
         <button
           type="button"
           onClick={() => win.minimize().catch(() => {})}
           title={t("Minimize")}
           aria-label={t("Minimize")}
-          className="w-8 h-7 rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors"
+          className="w-8 h-8 rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-elevated transition-[color,background-color] duration-150"
         >
           <Minus size={14} weight="bold" />
         </button>
@@ -246,7 +235,7 @@ export default function TitleBar() {
           onClick={toggleMaximize}
           title={maximized ? t("Restore") : t("Maximize")}
           aria-label={maximized ? t("Restore") : t("Maximize")}
-          className="w-8 h-7 rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors"
+          className="w-8 h-8 rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-elevated transition-[color,background-color] duration-150"
         >
           {maximized ? <Copy size={13} weight="bold" /> : <Square size={13} weight="bold" />}
         </button>
@@ -255,7 +244,7 @@ export default function TitleBar() {
           onClick={() => win.close().catch(() => {})}
           title={t("Close")}
           aria-label={t("Close")}
-          className="w-8 h-7 rounded-md flex items-center justify-center text-ink-secondary hover:bg-red-600 hover:text-white transition-colors"
+          className="w-8 h-8 rounded-md flex items-center justify-center text-ink-secondary hover:bg-red-600 hover:text-white transition-[color,background-color] duration-150"
         >
           <X size={14} weight="bold" />
         </button>

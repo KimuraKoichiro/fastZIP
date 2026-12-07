@@ -27,15 +27,14 @@ export default {
       },
       fontFamily: {
         sans: [
-          "'Geist Variable'",
+          "'Bricolage Grotesque Variable'",
           "'Segoe UI Variable'",
           "'Microsoft YaHei UI'",
           "system-ui",
           "sans-serif",
         ],
         display: [
-          "'Space Grotesk Variable'",
-          "'Geist Variable'",
+          "'Bricolage Grotesque Variable'",
           "'Microsoft YaHei UI'",
           "system-ui",
           "sans-serif",
@@ -50,8 +49,8 @@ export default {
         ],
       },
       boxShadow: {
-        panel: "0 1px 2px rgba(0, 0, 0, 0.14), 0 4px 16px rgba(0, 0, 0, 0.08)",
-        modal: "0 24px 60px -12px rgba(0, 0, 0, 0.55)",
+        sheet: "0 1px 2px rgba(18, 26, 22, 0.04), 0 8px 24px -6px rgba(18, 26, 22, 0.06)",
+        modal: "0 16px 48px -10px rgba(12, 20, 17, 0.24)",
       },
     },
   },
