@@ -18,8 +18,8 @@ pnpm build                   # tsc + vite build
 pnpm dev                     # Vite dev server at :1420
 
 # Tauri (runs dev server + native window)
-cargo tauri dev              # interactive dev mode
-cargo tauri build            # release + platform bundle
+cargo tauri dev              # interactive dev mode (or: cargo run -p fastzip-tauri --no-default-features)
+cargo tauri build            # release + platform bundle (or: cargo build --release -p fastzip-tauri; embeds frontend/dist via custom-protocol)
 
 # CLI (slim binary, no GUI deps)
 cargo run --bin fastzip-cli -- list <archive>

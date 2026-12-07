@@ -21,3 +21,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [[bin]]
 name = "fastzip"
 path = "src/main.rs"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
