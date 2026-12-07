@@ -8,14 +8,10 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   const [translations, setTranslations] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    invoke("get_translations", { code: language })
-      .then((t) => setTranslations(t as Record<string, string>))
+    invoke<Record<string, string>>("get_translations", { code: language })
+      .then((t) => setTranslations(t))
       .catch(() => setTranslations({}));
   }, [language]);
 
-  return (
-    <I18nContext.Provider value={translations}>
-      {children}
-    </I18nContext.Provider>
-  );
+  return <I18nContext.Provider value={translations}>{children}</I18nContext.Provider>;
 }

@@ -3,6 +3,7 @@ use std::fmt;
 
 /// Filename encoding hint for non-UTF-8 archives (primarily ZIP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FilenameEncoding {
     /// Keep the raw bytes as-is (default if UTF-8 is valid).
     Utf8,
@@ -104,4 +105,28 @@ fn auto_decode(raw: &[u8]) -> String {
     }
 
     decoded.into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serde_round_trip_uses_snake_case() {
+        let cases = [
+            (FilenameEncoding::Utf8, "\"utf8\""),
+            (FilenameEncoding::Auto, "\"auto\""),
+            (FilenameEncoding::ShiftJis, "\"shift_jis\""),
+            (FilenameEncoding::Gbk, "\"gbk\""),
+            (FilenameEncoding::EucKr, "\"euc_kr\""),
+            (FilenameEncoding::Windows1251, "\"windows1251\""),
+        ];
+
+        for (variant, expected_json) in cases {
+            let serialized = serde_json::to_string(&variant).unwrap();
+            assert_eq!(serialized, expected_json);
+            let deserialized: FilenameEncoding = serde_json::from_str(&serialized).unwrap();
+            assert_eq!(deserialized, variant);
+        }
+    }
 }

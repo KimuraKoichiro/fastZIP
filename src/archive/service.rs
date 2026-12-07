@@ -100,6 +100,20 @@ impl ArchiveService {
         }
     }
 
+    pub fn read_entry_preview(
+        &self,
+        path: &Path,
+        entry_path: &Path,
+        password: Option<&str>,
+        encoding: FilenameEncoding,
+    ) -> Result<super::EntryPreview> {
+        super::preview::read_entry_preview(path, entry_path, password, encoding)
+    }
+
+    pub fn is_sfx_available(&self) -> bool {
+        super::sfx::is_sfx_stub_available()
+    }
+
     pub fn test_archive(&self, path: &Path) -> Result<TestReport> {
         self.test_archive_with_password(path, None)
     }

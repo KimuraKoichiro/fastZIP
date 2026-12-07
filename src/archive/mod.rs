@@ -1,5 +1,6 @@
 mod iso;
 mod native;
+pub mod preview;
 mod rar;
 pub mod service;
 mod sfx;
@@ -53,6 +54,7 @@ use zip::ZipArchive;
 use zip::write::{FileOptions as ZipFileOptions, SimpleFileOptions};
 use zstd::stream::Encoder as ZstdEncoder;
 
+pub use preview::{EntryPreview, PreviewKind};
 pub use service::{ArchiveInspection, ArchiveService, BackendStatus};
 pub use test::TestReport;
 
@@ -242,6 +244,40 @@ impl ExtractPathPlan {
 
     pub fn renamed_path(&self, relative: &Path) -> Option<&PathBuf> {
         self.renamed_paths.get(relative)
+    }
+
+    /// Build a selective extraction plan from all archive entries and user-selected paths.
+    /// Any entry not matching a selected file or falling inside a selected directory is skipped.
+    pub fn from_selected_entries(all_entries: &[ArchiveEntry], selected: &[PathBuf]) -> Self {
+        let mut plan = Self::default();
+        if selected.is_empty() {
+            return plan;
+        }
+
+        let normalized_selected: Vec<String> = selected
+            .iter()
+            .map(|p| normalize_archive_rel_path(p))
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        if normalized_selected.is_empty() {
+            return plan;
+        }
+
+        for entry in all_entries {
+            let entry_norm = normalize_archive_rel_path(&entry.path);
+            let keep = normalized_selected.iter().any(|sel| {
+                entry_norm == *sel
+                    || entry_norm
+                        .strip_prefix(sel.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            });
+            if !keep {
+                plan.skipped_paths.insert(entry.path.clone());
+            }
+        }
+
+        plan
     }
 }
 
@@ -696,8 +732,9 @@ fn split_volume_name_parts(file_name: &str) -> Option<(&str, u32, usize)> {
 
 fn supported_archive_suffixes() -> &'static [&'static str] {
     &[
-        ".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz", ".7z", ".zip", ".tar", ".rar",
-        ".bzip2", ".gz", ".bz2", ".xz",
+        ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tgz", ".tbz2", ".txz", ".tzst",
+        ".tlz4", ".7z", ".zip", ".tar", ".rar", ".bzip2", ".gz", ".bz2", ".xz", ".zst", ".zstd",
+        ".lz4",
     ]
 }
 
@@ -1083,9 +1120,10 @@ pub(crate) fn list_zip(
     for index in 0..archive.len() {
         let entry = open_zip_entry_by_index(&mut archive, index, password, path, "inspect")?;
         let decoded_name = decode_zip_filename(entry.name_raw(), encoding);
-        let safe_path = entry
-            .enclosed_name()
-            .unwrap_or_else(|| sanitize_relative_path(Path::new(&decoded_name)));
+        if contains_unsafe_components(Path::new(&decoded_name)) {
+            continue;
+        }
+        let safe_path = sanitize_relative_path(Path::new(&decoded_name));
         if safe_path.as_os_str().is_empty() {
             continue;
         }
@@ -1121,9 +1159,10 @@ where
         let mut entry =
             open_zip_entry_by_index(&mut archive, index, options.password(), path, "extract")?;
         let decoded_name = decode_zip_filename(entry.name_raw(), options.filename_encoding);
-        let safe_path = entry
-            .enclosed_name()
-            .unwrap_or_else(|| sanitize_relative_path(Path::new(&decoded_name)));
+        if contains_unsafe_components(Path::new(&decoded_name)) {
+            continue;
+        }
+        let safe_path = sanitize_relative_path(Path::new(&decoded_name));
         if safe_path.as_os_str().is_empty() {
             continue;
         }
@@ -4164,11 +4203,7 @@ fn compress_zip_whole_buffer_deflate_bytes(
     compressor: &mut WholeBufferDeflateCompressor,
 ) -> Result<Vec<u8>> {
     let output_capacity = compressor.deflate_compress_bound(input.len());
-    let mut output = Vec::with_capacity(output_capacity);
-    // The compressor fully initializes the returned prefix before we truncate it.
-    unsafe {
-        output.set_len(output_capacity);
-    }
+    let mut output = vec![0u8; output_capacity];
     let written = compressor
         .deflate_compress(input, &mut output)
         .map_err(|error| anyhow!("Failed to compress a ZIP deflate buffer: {error}"))?;
@@ -4217,10 +4252,7 @@ fn compress_gzip_bytes(
     compressor: &mut WholeBufferDeflateCompressor,
 ) -> Result<Vec<u8>> {
     let output_capacity = compressor.gzip_compress_bound(input.len());
-    let mut output = Vec::with_capacity(output_capacity);
-    unsafe {
-        output.set_len(output_capacity);
-    }
+    let mut output = vec![0u8; output_capacity];
     let written = compressor
         .gzip_compress(input, &mut output)
         .map_err(|error| anyhow!("Failed to compress gzip buffer: {error}"))?;
@@ -5519,6 +5551,128 @@ pub(crate) fn single_file_output_name(path: &Path, suffix: &str) -> Result<OsStr
     Ok(OsString::from(output_name))
 }
 
+pub(crate) fn normalize_archive_rel_path(path: &Path) -> String {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(v) => Some(v.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Resolve user exclusion patterns (e.g., `node_modules`, `.git`, `*.tmp`) against staged source paths.
+pub fn resolve_excluded_paths(sources: &[PathBuf], patterns: &[String]) -> Vec<PathBuf> {
+    let cleaned_patterns: Vec<String> = patterns
+        .iter()
+        .map(|p| p.trim().replace('\\', "/"))
+        .filter(|p| !p.is_empty())
+        .collect();
+    if cleaned_patterns.is_empty() {
+        return Vec::new();
+    }
+
+    let mut excluded = Vec::new();
+    for source in sources {
+        collect_excluded_for_source(source, source, &cleaned_patterns, &mut excluded);
+    }
+    excluded.sort();
+    excluded.dedup();
+    excluded
+}
+
+fn collect_excluded_for_source(
+    root: &Path,
+    current: &Path,
+    patterns: &[String],
+    excluded: &mut Vec<PathBuf>,
+) {
+    let file_name = current
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let rel_path = current
+        .strip_prefix(root)
+        .ok()
+        .map(normalize_archive_rel_path)
+        .unwrap_or_else(|| file_name.clone());
+
+    if patterns
+        .iter()
+        .any(|pat| matches_exclusion_pattern(pat, &file_name, &rel_path))
+    {
+        excluded.push(current.to_path_buf());
+        return;
+    }
+
+    if current.is_dir() {
+        if let Ok(entries) = fs::read_dir(current) {
+            for entry in entries.flatten() {
+                collect_excluded_for_source(root, &entry.path(), patterns, excluded);
+            }
+        }
+    }
+}
+
+fn matches_exclusion_pattern(pattern: &str, name: &str, rel_path: &str) -> bool {
+    let pat = pattern.trim_matches('/');
+    if pat.is_empty() {
+        return false;
+    }
+    let eq = |a: &str, b: &str| {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+
+    if pat.contains('*') || pat.contains('?') {
+        wildcard_match(pat, name) || (!rel_path.is_empty() && wildcard_match(pat, rel_path))
+    } else {
+        eq(pat, name) || (!rel_path.is_empty() && eq(pat, rel_path))
+    }
+}
+
+fn wildcard_match(pattern: &str, candidate: &str) -> bool {
+    let p: Vec<char> = if cfg!(windows) {
+        pattern.to_ascii_lowercase().chars().collect()
+    } else {
+        pattern.chars().collect()
+    };
+    let s: Vec<char> = if cfg!(windows) {
+        candidate.to_ascii_lowercase().chars().collect()
+    } else {
+        candidate.chars().collect()
+    };
+
+    let (mut pi, mut si) = (0usize, 0usize);
+    let (mut star, mut match_idx) = (None, 0usize);
+
+    while si < s.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == s[si]) {
+            pi += 1;
+            si += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            match_idx = si;
+            pi += 1;
+        } else if let Some(star_idx) = star {
+            pi = star_idx + 1;
+            match_idx += 1;
+            si = match_idx;
+        } else {
+            return false;
+        }
+    }
+
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+
+    pi == p.len()
+}
+
 pub(crate) fn open_context(path: &Path) -> impl FnOnce() -> String + '_ {
     move || format!("Failed to open {}", path.display())
 }
@@ -5655,5 +5809,60 @@ mod tests {
             suggested_extract_output_dir(&archive, &entries, false),
             Path::new("demo").join("notes")
         );
+    }
+
+    #[test]
+    fn selective_plan_keeps_selected_files_and_folders() {
+        let entries = vec![
+            ArchiveEntry {
+                path: PathBuf::from("docs"),
+                is_dir: true,
+                uncompressed_size: None,
+                compressed_size: None,
+            },
+            ArchiveEntry {
+                path: PathBuf::from("docs/guide.md"),
+                is_dir: false,
+                uncompressed_size: Some(10),
+                compressed_size: Some(8),
+            },
+            ArchiveEntry {
+                path: PathBuf::from("src/main.rs"),
+                is_dir: false,
+                uncompressed_size: Some(20),
+                compressed_size: Some(15),
+            },
+            ArchiveEntry {
+                path: PathBuf::from("other.txt"),
+                is_dir: false,
+                uncompressed_size: Some(5),
+                compressed_size: Some(5),
+            },
+        ];
+
+        let plan = ExtractPathPlan::from_selected_entries(&entries, &[PathBuf::from("docs")]);
+        assert!(!plan.should_skip(Path::new("docs")));
+        assert!(!plan.should_skip(Path::new("docs/guide.md")));
+        assert!(plan.should_skip(Path::new("src/main.rs")));
+        assert!(plan.should_skip(Path::new("other.txt")));
+    }
+
+    #[test]
+    fn resolves_exclusion_patterns_against_sources() {
+        let dir = tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        fs::create_dir_all(proj.join("node_modules/pkg")).unwrap();
+        fs::create_dir_all(proj.join("src")).unwrap();
+        fs::write(proj.join("node_modules/pkg/index.js"), b"skip").unwrap();
+        fs::write(proj.join("src/app.ts"), b"keep").unwrap();
+        fs::write(proj.join("debug.tmp"), b"skip").unwrap();
+
+        let excluded = resolve_excluded_paths(
+            std::slice::from_ref(&proj),
+            &["node_modules".to_string(), "*.tmp".to_string()],
+        );
+        assert!(excluded.contains(&proj.join("node_modules")));
+        assert!(excluded.contains(&proj.join("debug.tmp")));
+        assert!(!excluded.contains(&proj.join("src/app.ts")));
     }
 }

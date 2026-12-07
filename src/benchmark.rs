@@ -1,16 +1,25 @@
+use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
 use crate::archive::{
     ArchiveService, CompressionFormat, CompressionLevel, CompressionOptions, ZipCompressionMethod,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataKind {
+    Compressible,
+    Incompressible,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BenchmarkEntry {
     pub format: CompressionFormat,
     pub level: CompressionLevel,
+    pub data_kind: DataKind,
     pub input_bytes: u64,
     pub output_bytes: u64,
     #[serde(with = "crate::serde_helpers::serde_duration")]
@@ -34,19 +43,11 @@ impl BenchmarkEntry {
     }
 }
 
-pub enum DataKind {
-    Compressible,
-    Incompressible,
+pub fn total_benchmark_cases() -> usize {
+    benchmark_cases().len()
 }
 
-/// Run a full benchmark suite across all format/level combinations.
-pub fn run_benchmark(out_dir: &std::path::Path) -> Result<Vec<BenchmarkEntry>> {
-    let service = ArchiveService::new();
-    let mut results = Vec::new();
-
-    let compressible = generate_compressible_data(1024 * 1024); // 1 MB
-    let incompressible = generate_incompressible_data(1024 * 1024); // 1 MB
-
+fn benchmark_cases() -> Vec<(CompressionFormat, &'static str, DataKind, CompressionLevel)> {
     let formats: &[(CompressionFormat, &str, DataKind)] = &[
         (
             CompressionFormat::Zip,
@@ -176,56 +177,103 @@ pub fn run_benchmark(out_dir: &std::path::Path) -> Result<Vec<BenchmarkEntry>> {
         CompressionLevel::Maximum,
     ];
 
-    std::fs::create_dir_all(out_dir)
-        .with_context(|| format!("Failed to create benchmark dir: {}", out_dir.display()))?;
-
-    let source_dir = out_dir.join("source");
-    std::fs::create_dir_all(&source_dir)?;
-
-    // Use a single temp directory for all benchmark source data
-    let temp_dir = tempfile::tempdir().context("Failed to create benchmark temp dir")?;
-
-    for (format, filename, data_kind) in formats {
-        let data = match data_kind {
-            DataKind::Compressible => &compressible,
-            DataKind::Incompressible => &incompressible,
-        };
-
-        let src = temp_dir.path().join("input.dat");
-        std::fs::write(&src, data)?;
-
+    let mut cases = Vec::new();
+    for &(format, filename, data_kind) in formats {
         for &level in levels {
-            // Skip levels that don't make sense for certain formats
             if matches!(format, CompressionFormat::Lz4) && level == CompressionLevel::Maximum {
                 continue;
             }
-
-            let output = out_dir.join(format!("{}_{}", level_name(level), filename));
-            let _ = std::fs::remove_file(&output);
-
-            let options = CompressionOptions {
-                format: *format,
-                level,
-                zip_method: ZipCompressionMethod::Deflate,
-                thread_count: 1,
-                password: None,
-                encrypt_file_names: false,
-                split_volume_size: None,
-                sfx: false,
-            };
-
-            let started = Instant::now();
-            let report = service.compress_with_options(&[src.clone()], &output, options)?;
-            let elapsed = started.elapsed();
-
-            results.push(BenchmarkEntry {
-                format: *format,
-                level,
-                input_bytes: report.input_bytes,
-                output_bytes: report.output_bytes,
-                elapsed,
-            });
+            cases.push((format, filename, data_kind, level));
         }
+    }
+    cases
+}
+
+/// Run a full benchmark suite across all format/level combinations.
+pub fn run_benchmark(out_dir: &Path) -> Result<Vec<BenchmarkEntry>> {
+    run_benchmark_with_progress(Some(out_dir), &mut |_, _, _| {}, &mut || false)
+}
+
+/// Run the benchmark suite with streaming progress and cancellation support.
+/// When `out_dir` is `None`, an isolated temporary directory is used and cleaned up automatically.
+pub fn run_benchmark_with_progress<F, C>(
+    out_dir: Option<&Path>,
+    progress: &mut F,
+    should_cancel: &mut C,
+) -> Result<Vec<BenchmarkEntry>>
+where
+    F: FnMut(usize, usize, &BenchmarkEntry),
+    C: FnMut() -> bool,
+{
+    let service = ArchiveService::new();
+    let cases = benchmark_cases();
+    let total = cases.len();
+    let mut results = Vec::with_capacity(total);
+
+    let compressible = generate_compressible_data(1024 * 1024); // 1 MB
+    let incompressible = generate_incompressible_data(1024 * 1024); // 1 MB
+
+    let temp_dir = tempfile::tempdir().context("Failed to create benchmark temp dir")?;
+    let comp_src = temp_dir.path().join("compressible.dat");
+    let incomp_src = temp_dir.path().join("incompressible.dat");
+    std::fs::write(&comp_src, &compressible)?;
+    std::fs::write(&incomp_src, &incompressible)?;
+
+    let effective_out_dir = match out_dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("Failed to create benchmark dir: {}", dir.display()))?;
+            dir.to_path_buf()
+        }
+        None => temp_dir.path().join("outputs"),
+    };
+    if out_dir.is_none() {
+        std::fs::create_dir_all(&effective_out_dir)?;
+    }
+
+    for (idx, (format, filename, data_kind, level)) in cases.into_iter().enumerate() {
+        if should_cancel() {
+            return Err(anyhow!("Benchmark canceled"));
+        }
+
+        let src = match data_kind {
+            DataKind::Compressible => &comp_src,
+            DataKind::Incompressible => &incomp_src,
+        };
+
+        let output = effective_out_dir.join(format!("{}_{}", level_name(level), filename));
+        let _ = std::fs::remove_file(&output);
+
+        let options = CompressionOptions {
+            format,
+            level,
+            zip_method: ZipCompressionMethod::Deflate,
+            thread_count: 1,
+            password: None,
+            encrypt_file_names: false,
+            split_volume_size: None,
+            sfx: false,
+        };
+
+        let started = Instant::now();
+        let report = service.compress_with_options(std::slice::from_ref(src), &output, options)?;
+        let elapsed = started.elapsed();
+
+        if out_dir.is_none() {
+            let _ = std::fs::remove_file(&output);
+        }
+
+        let entry = BenchmarkEntry {
+            format,
+            level,
+            data_kind,
+            input_bytes: report.input_bytes,
+            output_bytes: report.output_bytes,
+            elapsed,
+        };
+
+        progress(idx + 1, total, &entry);
+        results.push(entry);
     }
 
     Ok(results)
@@ -269,4 +317,15 @@ fn generate_incompressible_data(size: usize) -> Vec<u8> {
     }
     data.truncate(size);
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn benchmark_cancel_aborts_cleanly() {
+        let err = run_benchmark_with_progress(None, &mut |_, _, _| {}, &mut || true).unwrap_err();
+        assert!(err.to_string().contains("canceled"));
+    }
 }

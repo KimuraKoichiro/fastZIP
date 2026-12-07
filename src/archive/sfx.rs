@@ -28,6 +28,10 @@ fn format_tag(format: CompressionFormat) -> u32 {
     }
 }
 
+pub(crate) fn is_sfx_stub_available() -> bool {
+    locate_sfx_stub().is_ok()
+}
+
 /// Find the sfx-stub.exe binary. Searches next to the current executable first,
 /// then falls back to a compile-time embedded copy.
 fn locate_sfx_stub() -> Result<Vec<u8>> {

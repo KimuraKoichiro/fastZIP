@@ -8,20 +8,21 @@ A native Rust archive tool with GUI and CLI. Compress, extract, test, and benchm
 
 ## Features
 
-- **Compression & extraction** — 12 output formats with 5 compression levels
+- **Archive Explorer & In-Memory Preview** — Browse virtual folder trees or flat entry lists, inspect text/code, images, and binary hex dumps without extracting to disk, and run selective or smart extraction
+- **Compression Studio** — 13 output formats (ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, TAR.ZST, TAR.LZ4, GZ, BZ2, XZ, ZST, LZ4) with 5 compression levels, exclusion patterns, presets, split volumes, and SFX `.exe`
 - **Archive testing** — stream through entries and verify CRC32 integrity without extracting
-- **Performance benchmark** — CLI benchmark suite measuring compression ratio and throughput across all formats and levels
+- **Performance benchmark** — GUI & CLI benchmark suite measuring compression ratio and throughput across all formats and levels with CSV/JSON export
+- **Local File Manager & Hash Verifier** — Browse drives and quick places, compute SHA-256 / BLAKE3 / CRC32 in a single pass, and verify against expected digests
 - **Self-extracting archives** — wrap any archive into a standalone .exe (SFX)
 - **AMSI malware scanning** — optional Windows Antimalware Scan Interface integration for extracted files
-- **Hash/checksum** — SHA-256, BLAKE3, CRC32 for any file
 - **Split volumes** — create and read multi-volume archives (.zip, .7z)
 - **Password protection** — AES-encrypted ZIP and 7z archives
-- **Codepage handling** — automatic encoding detection for non-UTF-8 filenames (Shift-JIS, GBK, etc.)
+- **Codepage handling** — automatic encoding detection for non-UTF-8 filenames (Shift-JIS, GBK, EUC-KR, Windows-1251)
 - **Pipe support** — read/write archives from stdin/stdout (`-`)
 - **Compression presets** — save and reuse compression settings
-- **WIM / ISO read-only** — list files inside WIM and ISO 9660 images
-- **Windows shell integration** — right-click context menu for compress/extract
-- **Localization** — 12 languages (English, Chinese, Japanese, Korean, French, German, Spanish, Italian, Portuguese, Russian, Arabic, Turkish)
+- **WIM / ISO read-only** — list files inside WIM and browse/extract ISO 9660 images
+- **Windows shell integration** — right-click context menu for compress/extract and double-click archive launch
+- **Localization** — 12 languages (English, Simplified Chinese, Japanese, Korean, French, German, Spanish, Italian, Portuguese, Russian, Arabic, Turkish) with Light/Dark/System themes and `Ctrl+K` Command Palette
 
 ## Format support
 
@@ -145,11 +146,12 @@ Requirements: Rust toolchain (edition 2024), Windows 10+.
 ```powershell
 git clone https://github.com/cccccyccccc/fastZIP.git
 cd fastZIP
-cargo build --release
+cd frontend && pnpm install && pnpm build && cd ..
+cargo build --release --workspace
 ```
 
 The build produces three binaries in `target/release/`:
-- `fastzip.exe` — main GUI + CLI
+- `fastzip.exe` — main Tauri v2 desktop GUI
 - `fastzip-cli.exe` — slim CLI only
 - `sfx-stub.exe` — self-extracting archive stub
 
@@ -158,24 +160,33 @@ The build produces three binaries in `target/release/`:
 ```
 src/
   archive/
-    mod.rs       — shared types, compression/extraction pipeline
+    mod.rs       — shared types, compression/extraction pipeline, exclusions
     native.rs    — native Rust backend (ZIP, 7z, tar.*, gz, bz2, xz, zst, lz4)
+    preview.rs   — in-memory archive entry preview (text, image, hex)
     rar.rs       — RAR adapter (external unrar.exe)
     service.rs   — backend routing facade
     sfx.rs       — self-extracting archive builder
     test.rs      — archive integrity testing
-    iso.rs       — ISO 9660 reader
+    iso.rs       — ISO 9660 reader/extractor
     wim.rs       — WIM metadata reader
+  tauri_commands/
+    archive_commands.rs      — async inspect/list/test/preview/extract/compress + launch intent
+    benchmark_commands.rs    — streaming benchmark runner with cancellation
+    file_manager_commands.rs — directory browsing, quick places, stat_paths, shell reveal
+    hash_commands.rs         — async single-pass SHA-256 / BLAKE3 / CRC32
+    settings_commands.rs     — theme, language, presets, preferences, i18n catalogs
+    update_commands.rs       — async GitHub release check
   bin/
     fastzip-cli.rs  — slim CLI binary
     sfx-stub.rs     — SFX stub binary
-  gui.rs          — egui/eframe native GUI
   amsi.rs         — Windows AMSI integration
   benchmark.rs    — compression benchmark suite
-  hash.rs         — SHA-256 / BLAKE3 / CRC32
+  hash.rs         — single-pass SHA-256 / BLAKE3 / CRC32
   encoding.rs     — codepage detection and conversion
   localization.rs — 12-language localization
-  settings.rs     — INI settings + compression presets
+  settings.rs     — section-preserving INI settings, preferences & presets
+src-tauri/        — Tauri v2 desktop shell, launch arg parser & capabilities
+frontend/         — React 18 + TypeScript + Tailwind CSS + Zustand + Phosphor Icons
 ```
 
 ## License

@@ -22,14 +22,14 @@ use super::{
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct NativeBackend;
 
-struct ResolvedArchiveInput {
-    physical_path: PathBuf,
-    logical_path: PathBuf,
+pub(crate) struct ResolvedArchiveInput {
+    pub(crate) physical_path: PathBuf,
+    pub(crate) logical_path: PathBuf,
     temporary: bool,
 }
 
 impl ResolvedArchiveInput {
-    fn cleanup(&self) {
+    pub(crate) fn cleanup(&self) {
         if self.temporary {
             let _ = fs::remove_file(&self.physical_path);
         }
@@ -295,7 +295,7 @@ pub(crate) fn open_archive(path: &Path) -> Result<File> {
     File::open(path).with_context(|| format!("Failed to open {}", path.display()))
 }
 
-fn resolve_archive_input(path: &Path) -> Result<ResolvedArchiveInput> {
+pub(crate) fn resolve_archive_input(path: &Path) -> Result<ResolvedArchiveInput> {
     let Some((base_path, part_index, _width)) = split_volume_base_path(path) else {
         return Ok(ResolvedArchiveInput {
             physical_path: path.to_path_buf(),
@@ -1295,5 +1295,62 @@ mod tests {
         let mut encoder = XzEncoder::new(file, 6);
         encoder.write_all(bytes).unwrap();
         encoder.finish().unwrap();
+    }
+
+    #[test]
+    fn decodes_gbk_filenames_in_zip_archives() {
+        let dir = tempdir().unwrap();
+        let archive_path = dir.path().join("gbk.zip");
+        // "文档/测试.txt" encoded in GBK
+        let gbk_bytes = encoding_rs::GBK.encode("文档/测试.txt").0;
+        let raw_name = unsafe { std::str::from_utf8_unchecked(&gbk_bytes) };
+
+        {
+            let file = File::create(&archive_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            writer
+                .start_file_from_path(Path::new(raw_name), options)
+                .unwrap();
+            writer.write_all(b"gbk payload").unwrap();
+            writer.finish().unwrap();
+        }
+
+        let backend = NativeBackend;
+        let entries = backend
+            .list_archive_with_password(
+                &archive_path,
+                ArchiveFormat::Zip,
+                None,
+                FilenameEncoding::Gbk,
+            )
+            .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path, PathBuf::from("文档/测试.txt"));
+
+        let out_dir = dir.path().join("out");
+        let report = backend
+            .extract_archive_with_progress_and_cancel(
+                &archive_path,
+                ArchiveFormat::Zip,
+                &ExtractOptions {
+                    output_dir: out_dir.clone(),
+                    overwrite_mode: OverwriteMode::Overwrite,
+                    keep_paths: true,
+                    password: None,
+                    filename_encoding: FilenameEncoding::Gbk,
+                    scan_files: false,
+                },
+                &ExtractPathPlan::default(),
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+        assert_eq!(report.files_written, 1);
+        assert_eq!(
+            fs::read(out_dir.join("文档").join("测试.txt")).unwrap(),
+            b"gbk payload"
+        );
     }
 }

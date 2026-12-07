@@ -1,0 +1,198 @@
+# FastZIP Simplified Chinese (zh-CN) catalog
+Explorer	压缩包浏览器
+Compress	压缩工坊
+Tasks	任务队列
+Benchmark	性能基准
+Logs	运行日志
+Settings	设置
+Task Queue	任务队列
+File Manager	文件管理
+Interface Language	界面语言
+Choose the language used across the dashboard, logs, and actions.	选择应用界面、日志和操作中使用的语言。
+Appearance	外观主题
+Light	浅色
+Dark	深色
+System	跟随系统
+Dark Mode	深色模式
+Command Palette	命令面板
+Search commands or recent archives...	搜索命令或最近打开的压缩包...
+No matching commands	没有匹配的命令
+Drop files or an archive anywhere	拖放文件或压缩包到此处
+Drop an archive to inspect & extract, or files to compress	拖放单个压缩包以浏览和解压，或拖放多个文件以打包压缩
+Open Archive	打开压缩包
+Create Archive	新建压缩包
+Recent Archives	最近打开
+Clear recent	清空记录
+Drop an archive here to explore	将压缩包拖放到此处开始浏览
+Supported formats	支持格式
+Browse	浏览
+Smart Extract	智能解压
+Extract Selected	解压选中项
+Extract All	全部解压
+Extract Options	解压选项
+Extract Now	立即解压
+Test Integrity	校验完整性
+Testing...	正在校验...
+Checksums	校验和
+Tree View	树形视图
+Flat View	平铺视图
+Close Archive	关闭压缩包
+Search entries...	搜索压缩包内文件...
+Name	名称
+Size	大小
+Packed	压缩后
+Ratio	压缩率
+Password Required	需要密码
+Enter archive password	请输入压缩包密码
+Unlock	解锁
+Incorrect password or unreadable archive	密码错误或无法读取压缩包
+Preview	预览
+Loading preview...	正在加载预览...
+Preview truncated	预览内容已截断
+Extract this file	提取此文件
+Integrity check passed	完整性校验通过
+Integrity check failed	完整性校验失败
+Entries tested	已校验条目
+Bytes read	已读取字节
+No entries match your filter	没有符合筛选条件的条目
+Empty folder	空文件夹
+Up	上一级
+Files	文件
+Folders	文件夹
+Uncompressed	原始大小
+Savings	节省空间
+Encrypted	已加密
+Filename Encoding	文件名编码
+Output Folder	输出目录
+Overwrite Mode	覆盖策略
+Overwrite	覆盖
+Skip	跳过
+Error	报错中止
+Keep Folder Structure	保留目录结构
+AMSI Malware Scan	AMSI 恶意软件扫描
+Scan extracted files with Windows Defender before writing to disk	写入磁盘前使用 Windows 安全中心扫描文件
+Add Files	添加文件
+Add Folders	添加文件夹
+Clear All	清空列表
+Exclusion Patterns	排除规则
+Add pattern (e.g. *.log)	添加规则（如 *.log）
+Add	添加
+Staged Sources	待压缩文件
+Total staged	已选总计
+No sources staged yet	尚未添加待压缩文件
+Drop files or folders here, or use the buttons above	将文件或文件夹拖到此处，或使用上方按钮添加
+Presets	预设配置
+Save Preset	保存预设
+Preset name	预设名称
+Delete Preset	删除预设
+Built-in Profiles	内置方案
+Saved Presets	自定义预设
+Balanced ZIP	均衡 ZIP
+Ultra Compact 7Z	极限压缩 7Z
+Fast TAR.ZST	极速 TAR.ZST
+Standard TAR.GZ	标准 TAR.GZ
+Output Path	输出路径
+Save As	另存为
+Archive Format	压缩格式
+Compression Level	压缩级别
+Fastest	极速
+Fast	快速
+Normal	标准
+Maximum	高压缩
+Ultra	极限
+Compression Method	压缩算法
+Thread Count	线程数
+Encryption	加密保护
+Password (optional)	密码（可选）
+Confirm Password	确认密码
+Passwords do not match	两次输入的密码不一致
+Encrypt File Names	加密文件名
+Split Volume	分卷大小
+Off	关闭
+Custom	自定义
+Self-Extracting (.exe)	生成自解压程序 (.exe)
+Start Compression	开始压缩
+Single-file stream formats only support compressing a single file	单文件流格式仅支持压缩单个文件
+Quick Places	快速访问
+Drives	驱动器
+Home	主目录
+Desktop	桌面
+Downloads	下载
+Documents	文档
+Refresh	刷新
+Show hidden	显示隐藏文件
+Filter files...	筛选当前目录...
+Compress Selected	压缩选中项
+Quick ZIP Here	在此快速打包 ZIP
+Clear Selection	取消选择
+Open Folder	打开所在目录
+Checksum Verifier	文件校验器
+Calculating checksums...	正在计算校验和...
+Verify against expected hash...	粘贴预期哈希值进行比对...
+Match	校验一致
+Mismatch	不匹配
+Copy	复制
+Copied	已复制
+All	全部
+Running	进行中
+Completed	已完成
+Failed	失败
+Canceled	已取消
+Clear Completed	清理已完成
+Cancel	取消
+Inspect Archive	浏览压缩包
+No tasks yet	暂无任务
+Start an extraction or compression to see live progress here.	开始解压或压缩后，可在此查看实时进度与吞吐速度。
+Performance Benchmark	性能基准测试
+Run Benchmark	运行基准测试
+Cancel Benchmark	取消测试
+Fastest Throughput	最高吞吐
+Best Ratio	最佳压缩率
+Best Balance	综合均衡
+Tests Completed	已完成测试
+Compressible	可压缩数据
+Incompressible	不可压缩数据
+Export CSV	导出 CSV
+Export JSON	导出 JSON
+Output directory (optional)	输出目录（可选）
+Auto-cleaned temp folder	使用自动清理的临时目录
+Activity Logs	活动日志
+Auto-scroll	自动滚动
+Clear	清空
+Search logs...	搜索日志...
+Info	信息
+Success	成功
+Warn	警告
+Copy All	复制全部
+No log entries yet.	暂无日志记录。
+Workflow Defaults	默认行为
+Smart Extract (avoid duplicate nested folder)	智能解压（避免重复嵌套目录）
+Open destination folder on completion	任务完成后自动打开目标文件夹
+Default Overwrite Mode	默认覆盖策略
+Default Threads	默认线程数
+Auto	自动
+System Integration	系统集成
+Start with Windows	开机自启动
+Launch FastZIP automatically when you sign in to Windows.	登录 Windows 时自动启动 FastZIP。
+Auto Update	自动检查更新
+Check for new versions on startup.	启动时检查新版本。
+Check for Updates Now	立即检查更新
+Checking...	检查中...
+You are up to date	已是最新版本
+Update Available	发现新版本
+Download	下载更新
+Later	稍后再说
+Compression Engines	压缩引擎状态
+Available	可用
+Unavailable	不可用
+About FastZIP	关于 FastZIP
+Version	版本
+License	开源协议
+GitHub Repository	GitHub 仓库
+Ready	就绪
+Back	后退
+Forward	前进
+Minimize	最小化
+Maximize	最大化
+Restore	还原
+Close	关闭

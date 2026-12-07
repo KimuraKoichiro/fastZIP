@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum HashAlgorithm {
     Crc32,
     Sha256,
@@ -104,8 +105,80 @@ pub fn file_checksum(path: &Path, algorithm: HashAlgorithm) -> Result<ChecksumRe
 }
 
 pub fn file_checksums(path: &Path) -> Result<Vec<ChecksumResult>> {
-    HashAlgorithm::all()
+    use sha2::Digest;
+
+    let started = Instant::now();
+    let mut file = File::open(path).with_context(|| format!("Cannot open: {}", path.display()))?;
+    let mut buffer = vec![0u8; 128 * 1024];
+    let mut total_bytes: u64 = 0;
+
+    let mut sha256 = sha2::Sha256::new();
+    let mut blake3 = blake3::Hasher::new();
+    let mut crc32 = crc32fast::Hasher::new();
+
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        let chunk = &buffer[..n];
+        sha256.update(chunk);
+        blake3.update(chunk);
+        crc32.update(chunk);
+        total_bytes += n as u64;
+    }
+
+    let elapsed = started.elapsed();
+    let sha_hex = sha256
+        .finalize()
         .iter()
-        .map(|&algo| file_checksum(path, algo))
-        .collect()
+        .map(|b| format!("{:02x}", b))
+        .collect::<String>();
+
+    Ok(vec![
+        ChecksumResult {
+            algorithm: HashAlgorithm::Sha256,
+            hex_digest: sha_hex,
+            file_size: total_bytes,
+            elapsed,
+        },
+        ChecksumResult {
+            algorithm: HashAlgorithm::Blake3,
+            hex_digest: blake3.finalize().to_hex().to_string(),
+            file_size: total_bytes,
+            elapsed,
+        },
+        ChecksumResult {
+            algorithm: HashAlgorithm::Crc32,
+            hex_digest: format!("{:08x}", crc32.finalize()),
+            file_size: total_bytes,
+            elapsed,
+        },
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn single_pass_checksums_match_individual_calls() {
+        let dir = tempdir().unwrap();
+        let file_path = dir.path().join("sample.bin");
+        std::fs::write(
+            &file_path,
+            b"FastZIP single-pass hashing test payload 0123456789",
+        )
+        .unwrap();
+
+        let multi = file_checksums(&file_path).unwrap();
+        assert_eq!(multi.len(), 3);
+
+        for entry in multi {
+            let single = file_checksum(&file_path, entry.algorithm).unwrap();
+            assert_eq!(entry.hex_digest, single.hex_digest);
+            assert_eq!(entry.file_size, single.file_size);
+        }
+    }
 }

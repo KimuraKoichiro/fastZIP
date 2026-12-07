@@ -341,3 +341,31 @@ Time	時間
 Ratio	比率
 Benchmark completed.	ベンチマークが完了しました。
 Running benchmark, please wait...	ベンチマークを実行中です。お待ちください...
+Explorer	書庫ブラウザー
+Files	ファイル
+Tasks	タスク
+Benchmark	ベンチマーク
+Appearance	外観
+System	システム
+Open Archive	書庫を開く
+Create Archive	書庫を作成
+Recent Archives	最近開いた書庫
+Smart Extract	スマート解凍
+Extract Selected	選択項目を解凍
+Extract All	すべて解凍
+Extract Options	解凍オプション
+Extract Now	今すぐ解凍
+Test Integrity	整合性テスト
+Checksums	チェックサム
+Tree View	ツリー表示
+Flat View	フラット表示
+Close Archive	書庫を閉じる
+Search entries...	エントリを検索...
+Password Required	パスワードが必要です
+Unlock	ロック解除
+Start Compression	圧縮を開始
+Save As	名前を付けて保存
+Compression Engines	圧縮エンジン
+About FastZIP	FastZIP について
+Command Palette	コマンドパレット
+Activity Logs	アクティビティログ

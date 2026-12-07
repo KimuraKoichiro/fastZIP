@@ -33,6 +33,7 @@ message.png
 *.png
 !assets/*.png
 !images/*.png
+!frontend/src/assets/*.png
 
 # Env
 .env

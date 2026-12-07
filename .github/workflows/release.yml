@@ -75,6 +75,14 @@ jobs:
       - name: Build (CLI binary)
         run: cargo build --release --target ${{ matrix.target }} --bin fastzip-cli
 
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "pkg/fastzip-${{ matrix.target }}" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/fastzip.exe" "pkg/fastzip-${{ matrix.target }}/"
+          Copy-Item "target/${{ matrix.target }}/release/fastzip-cli.exe" "pkg/fastzip-${{ matrix.target }}/"
+
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -247,6 +255,6 @@ jobs:
             |------|-------------|
             | `x86_64-apple-darwin.tar.gz` | GUI + CLI |
 
-            See the [README](https://github.com/ccccyccccc/fastZIP#readme) for more details.
+            See the [README](https://github.com/cccccyccccc/fastZIP#readme) for more details.
           files: artifacts/*
           generate_release_notes: true

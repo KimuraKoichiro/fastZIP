@@ -45,21 +45,21 @@ FastZIP is an archive extraction/compression tool with a Tauri v2 GUI (React + T
 
 ### Tauri commands (`src/tauri_commands/`)
 
-- **`archive_commands.rs`** — `inspect_archive`, `list_archive`, `test_archive`, `start_extract`, `start_compress`, `cancel_archive_task`, `get_backend_statuses`. Extract/compress run in `thread::spawn` + emit `task-progress`/`task-completed`/`task-failed`/`task-canceled` events.
-- **`settings_commands.rs`** — Language, theme, autostart, auto-update, presets CRUD, `get_translations`.
-- **`hash_commands.rs`** — `calculate_checksum`, `calculate_all_checksums`.
-- **`update_commands.rs`** — `check_for_updates`.
-- **`file_manager_commands.rs`** — `list_directory`, `get_file_info`.
-- **`benchmark_commands.rs`** — `run_benchmark`.
+- **`archive_commands.rs`** — `take_launch_intent`, `get_system_info`, `inspect_archive`, `list_archive`, `test_archive`, `preview_archive_entry`, `get_suggested_output_dir`, `start_extract`, `start_compress`, `cancel_archive_task`, `get_backend_statuses`. Extract/compress run in `thread::spawn` + emit cumulative `task-progress` (with ETA)/`task-completed` (with report stats)/`task-failed`/`task-canceled` events.
+- **`settings_commands.rs`** — Language, theme, autostart, auto-update, `get_app_preferences`/`set_app_preferences`, presets CRUD (`decode_preset_value`), `get_translations`.
+- **`hash_commands.rs`** — Async `calculate_checksum`, single-pass `calculate_all_checksums`.
+- **`update_commands.rs`** — Async `check_for_updates`.
+- **`file_manager_commands.rs`** — Async `list_directory`, `get_file_info`, `get_quick_places`, `stat_paths`, `reveal_in_explorer`, `open_in_default_app`.
+- **`benchmark_commands.rs`** — Async `run_benchmark` and cancellable streaming `start_benchmark`.
 - **`mod.rs`** — Global `TASK_REGISTRY` (OnceLock<Mutex<HashMap<u64, Arc<AtomicBool>>>>) for cancellation.
 
 ### Frontend (`frontend/src/`)
 
-- **Pages**: Extract, Compress, Tasks, FileManager, Benchmark, Settings, Logs
-- **Components**: Layout, SideNav, TitleBar (custom chrome, `data-tauri-drag-region`), Toast, UpdateDialog, I18nProvider
-- **State**: Zustand stores — `uiStore`, `settingsStore`, `taskStore`
-- **Hooks**: `useTauriEvent`, `useI18n`, `useTheme`
-- **i18n**: Translations loaded at startup via `get_translations` command, cached in React Context
+- **Pages**: Explorer (`ExplorerPage`), Compress (`CompressPage`), Files (`FileManagerPage`), Tasks (`TasksPage`), Benchmark (`BenchmarkPage`), Logs (`LogsPage`), Settings (`SettingsPage`)
+- **Components**: Layout, SideNav, TitleBar (custom frameless chrome, `data-tauri-drag-region`, window controls, theme cycle, `Ctrl+K` trigger), StatusBar, CommandPalette, DragDropOverlay, Toast, UpdateDialog, I18nProvider, FileIcon, HashModal, plus `components/explorer/` (`ExtractModal`, `PasswordPromptModal`, `PreviewDrawer`)
+- **State**: Zustand stores — `uiStore`, `settingsStore`, `taskStore`, `logStore`, `explorerStore`, `compressStore`
+- **Hooks**: `useTauriEvent`, `useI18n`, `useTheme`, `useGlobalTaskEvents`, `useGlobalDragDrop`, `useKeyboardShortcuts`
+- **i18n**: Translations loaded at startup via `get_translations` command, cached in React Context (all 12 locales including `zh-CN`)
 
 ### Archive pipeline (`src/archive/`)
 

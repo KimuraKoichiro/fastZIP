@@ -1,40 +1,81 @@
+import { useEffect } from "react";
 import { useTheme } from "./hooks/useTheme";
+import { useGlobalTaskEvents } from "./hooks/useGlobalTaskEvents";
+import { useGlobalDragDrop } from "./hooks/useGlobalDragDrop";
+import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { I18nProvider } from "./components/I18nProvider";
 import Layout from "./components/Layout";
 import UpdateDialog from "./components/UpdateDialog";
 import { useUIStore } from "./state/uiStore";
-import ExtractPage from "./pages/ExtractPage";
+import { useSettingsStore } from "./state/settingsStore";
+import { useExplorerStore } from "./state/explorerStore";
+import { useCompressStore } from "./state/compressStore";
+import { tauriInvoke } from "./lib/tauri";
+import ExplorerPage from "./pages/ExplorerPage";
 import CompressPage from "./pages/CompressPage";
 import TasksPage from "./pages/TasksPage";
 import FileManagerPage from "./pages/FileManagerPage";
 import BenchmarkPage from "./pages/BenchmarkPage";
 import SettingsPage from "./pages/SettingsPage";
 import LogsPage from "./pages/LogsPage";
+import type { LaunchIntent } from "./types";
 
-function App() {
+function AppShell() {
   useTheme();
-  const activePage = useUIStore((s) => s.activePage);
+  useGlobalTaskEvents();
+  useGlobalDragDrop();
+  useKeyboardShortcuts();
 
-  const page = () => {
+  const activePage = useUIStore((s) => s.activePage);
+  const bootstrapSettings = useSettingsStore((s) => s.bootstrapSettings);
+
+  useEffect(() => {
+    bootstrapSettings();
+    tauriInvoke<LaunchIntent | null>("take_launch_intent")
+      .then((intent) => {
+        if (!intent) return;
+        if (intent.kind === "open_archive") {
+          useUIStore.getState().setPage("explorer");
+          useExplorerStore.getState().openArchive(intent.path);
+        } else if (intent.kind === "compress") {
+          useCompressStore.getState().replacePaths(intent.sources, intent.format);
+          useUIStore.getState().setPage("compress");
+        }
+      })
+      .catch(() => {});
+  }, [bootstrapSettings]);
+
+  const renderPage = () => {
     switch (activePage) {
-      case "extract": return <ExtractPage />;
-      case "compress": return <CompressPage />;
-      case "tasks": return <TasksPage />;
-      case "fileManager": return <FileManagerPage />;
-      case "benchmark": return <BenchmarkPage />;
-      case "settings": return <SettingsPage />;
-      case "logs": return <LogsPage />;
+      case "explorer":
+        return <ExplorerPage />;
+      case "compress":
+        return <CompressPage />;
+      case "files":
+        return <FileManagerPage />;
+      case "tasks":
+        return <TasksPage />;
+      case "benchmark":
+        return <BenchmarkPage />;
+      case "logs":
+        return <LogsPage />;
+      case "settings":
+        return <SettingsPage />;
     }
   };
 
   return (
-    <I18nProvider>
-      <Layout>
-        {page()}
-        <UpdateDialog />
-      </Layout>
-    </I18nProvider>
+    <Layout>
+      {renderPage()}
+      <UpdateDialog />
+    </Layout>
   );
 }
 
-export default App;
+export default function App() {
+  return (
+    <I18nProvider>
+      <AppShell />
+    </I18nProvider>
+  );
+}

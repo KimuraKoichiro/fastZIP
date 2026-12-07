@@ -341,3 +341,31 @@ Time	시간
 Ratio	비율
 Benchmark completed.	벤치마크 완료.
 Running benchmark, please wait...	벤치마크 실행 중, 기다려 주세요...
+Explorer	압축 탐색기
+Files	파일
+Tasks	작업
+Benchmark	벤치마크
+Appearance	테마
+System	시스템
+Open Archive	압축 파일 열기
+Create Archive	압축 파일 만들기
+Recent Archives	최근 압축 파일
+Smart Extract	스마트 압축 풀기
+Extract Selected	선택 항목 풀기
+Extract All	모두 풀기
+Extract Options	압축 풀기 옵션
+Extract Now	지금 풀기
+Test Integrity	무결성 검사
+Checksums	체크섬
+Tree View	트리 보기
+Flat View	목록 보기
+Close Archive	압축 닫기
+Search entries...	항목 검색...
+Password Required	암호 필요
+Unlock	잠금 해제
+Start Compression	압축 시작
+Save As	다른 이름으로 저장
+Compression Engines	압축 엔진
+About FastZIP	FastZIP 정보
+Command Palette	명령 팔레트
+Activity Logs	활동 로그

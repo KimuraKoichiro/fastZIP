@@ -209,6 +209,9 @@ fn lookup_translation(locale_code: &str, english: &str) -> Option<&'static str> 
 
 fn catalog_for(locale_code: &str) -> Option<&'static HashMap<&'static str, &'static str>> {
     match normalize_locale_code(locale_code).as_str() {
+        "zh-cn" => {
+            Some(ZH_CN_CATALOG.get_or_init(|| parse_catalog(include_str!("../locales/zh-CN.tsv"))))
+        }
         "ja" => Some(JA_CATALOG.get_or_init(|| parse_catalog(include_str!("../locales/ja.tsv")))),
         "ko" => Some(KO_CATALOG.get_or_init(|| parse_catalog(include_str!("../locales/ko.tsv")))),
         "fr" => Some(FR_CATALOG.get_or_init(|| parse_catalog(include_str!("../locales/fr.tsv")))),
@@ -243,6 +246,7 @@ fn parse_catalog(contents: &'static str) -> HashMap<&'static str, &'static str> 
     catalog
 }
 
+static ZH_CN_CATALOG: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
 static JA_CATALOG: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
 static KO_CATALOG: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
 static FR_CATALOG: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
@@ -263,4 +267,20 @@ pub fn translations_for(locale_code: &str) -> HashMap<String, String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zh_cn_catalog_loads_and_contains_core_ui_keys() {
+        let map = translations_for("zh-CN");
+        assert!(!map.is_empty());
+        assert_eq!(
+            map.get("Explorer").map(String::as_str),
+            Some("压缩包浏览器")
+        );
+        assert_eq!(map.get("Settings").map(String::as_str), Some("设置"));
+    }
 }

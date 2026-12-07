@@ -3,6 +3,7 @@ import { useSettingsStore } from "../state/settingsStore";
 
 export function useTheme() {
   const theme = useSettingsStore((s) => s.theme);
+  const language = useSettingsStore((s) => s.language);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -21,4 +22,10 @@ export function useTheme() {
 
     root.classList.add(theme);
   }, [theme]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.lang = language || "en";
+    root.dir = language === "ar" ? "rtl" : "ltr";
+  }, [language]);
 }

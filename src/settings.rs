@@ -7,6 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize};
 
 use crate::archive::{CompressionFormat, CompressionLevel, ZipCompressionMethod};
 #[cfg(target_os = "windows")]
@@ -23,12 +24,36 @@ const SETTINGS_SECTION: &str = "ui";
 const LANGUAGE_KEY: &str = "language";
 const THEME_KEY: &str = "theme";
 const AUTOUPDATE_KEY: &str = "auto_update";
+const PREFERENCES_SECTION: &str = "preferences";
+const PRESETS_SECTION: &str = "presets";
 const SETTINGS_FILE_NAME: &str = "settings.ini";
 const SETTINGS_DIR_NAME: &str = "FastZIP";
+
 #[cfg(target_os = "windows")]
 const AUTOSTART_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(target_os = "windows")]
 const AUTOSTART_VALUE_NAME: &str = "FastZIP";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppPreferences {
+    pub smart_extract: bool,
+    pub open_after_complete: bool,
+    pub default_overwrite: String,
+    pub default_scan_files: bool,
+    pub default_threads: u32,
+}
+
+impl Default for AppPreferences {
+    fn default() -> Self {
+        Self {
+            smart_extract: true,
+            open_after_complete: false,
+            default_overwrite: "overwrite".to_string(),
+            default_scan_files: false,
+            default_threads: 0,
+        }
+    }
+}
 
 pub fn load_preferred_language_value() -> Option<String> {
     for path in settings_search_paths() {
@@ -46,14 +71,13 @@ pub fn load_preferred_language_value() -> Option<String> {
 pub fn save_preferred_language_value(value: &str) -> Result<PathBuf> {
     let path = user_settings_path()
         .ok_or_else(|| anyhow!("LOCALAPPDATA is not available for FastZIP settings"))?;
-    let theme = read_settings_key(&path, THEME_KEY);
-    write_settings_file(&path, Some(value), theme.as_deref(), None)?;
+    update_ini_key(&path, SETTINGS_SECTION, LANGUAGE_KEY, value)?;
     Ok(path)
 }
 
 pub fn load_preferred_theme() -> Option<String> {
     for path in settings_search_paths() {
-        if let Some(value) = read_settings_key(&path, THEME_KEY) {
+        if let Some(value) = read_settings_key(&path, SETTINGS_SECTION, THEME_KEY) {
             return Some(value);
         }
     }
@@ -63,8 +87,7 @@ pub fn load_preferred_theme() -> Option<String> {
 pub fn save_preferred_theme_value(value: &str) -> Result<PathBuf> {
     let path = user_settings_path()
         .ok_or_else(|| anyhow!("LOCALAPPDATA is not available for FastZIP settings"))?;
-    let language = read_settings_key(&path, LANGUAGE_KEY);
-    write_settings_file(&path, language.as_deref(), Some(value), None)?;
+    update_ini_key(&path, SETTINGS_SECTION, THEME_KEY, value)?;
     Ok(path)
 }
 
@@ -130,7 +153,7 @@ pub fn delete_autostart_hklm_value() -> Result<()> {
 
 pub fn load_auto_update_enabled() -> bool {
     for path in settings_search_paths() {
-        if let Some(value) = read_settings_key(&path, AUTOUPDATE_KEY) {
+        if let Some(value) = read_settings_key(&path, SETTINGS_SECTION, AUTOUPDATE_KEY) {
             return value.to_lowercase() != "false";
         }
     }
@@ -140,10 +163,92 @@ pub fn load_auto_update_enabled() -> bool {
 pub fn save_auto_update_enabled(enabled: bool) -> Result<PathBuf> {
     let path = user_settings_path()
         .ok_or_else(|| anyhow!("LOCALAPPDATA is not available for FastZIP settings"))?;
-    let language = read_settings_key(&path, LANGUAGE_KEY);
-    let theme = read_settings_key(&path, THEME_KEY);
-    write_settings_file(&path, language.as_deref(), theme.as_deref(), Some(enabled))?;
+    update_ini_key(
+        &path,
+        SETTINGS_SECTION,
+        AUTOUPDATE_KEY,
+        if enabled { "true" } else { "false" },
+    )?;
     Ok(path)
+}
+
+pub fn load_app_preferences() -> AppPreferences {
+    let mut prefs = AppPreferences::default();
+    for path in settings_search_paths() {
+        let Some(contents) = read_settings_file(&path) else {
+            continue;
+        };
+        if let Some(v) = parse_ini_value(&contents, PREFERENCES_SECTION, "smart_extract") {
+            prefs.smart_extract = v.to_lowercase() != "false";
+        }
+        if let Some(v) = parse_ini_value(&contents, PREFERENCES_SECTION, "open_after_complete") {
+            prefs.open_after_complete = v.to_lowercase() == "true";
+        }
+        if let Some(v) = parse_ini_value(&contents, PREFERENCES_SECTION, "default_overwrite")
+            && matches!(v.as_str(), "overwrite" | "skip" | "error")
+        {
+            prefs.default_overwrite = v;
+        }
+        if let Some(v) = parse_ini_value(&contents, PREFERENCES_SECTION, "default_scan_files") {
+            prefs.default_scan_files = v.to_lowercase() == "true";
+        }
+        if let Some(v) = parse_ini_value(&contents, PREFERENCES_SECTION, "default_threads")
+            && let Ok(parsed) = v.parse::<u32>()
+        {
+            prefs.default_threads = parsed;
+        }
+        break;
+    }
+    prefs
+}
+
+pub fn save_app_preferences(prefs: &AppPreferences) -> Result<PathBuf> {
+    let path = user_settings_path()
+        .ok_or_else(|| anyhow!("LOCALAPPDATA is not available for FastZIP settings"))?;
+    save_app_preferences_to_path(&path, prefs)?;
+    Ok(path)
+}
+
+fn save_app_preferences_to_path(path: &Path, prefs: &AppPreferences) -> Result<()> {
+    let overwrite = match prefs.default_overwrite.as_str() {
+        "skip" => "skip",
+        "error" => "error",
+        _ => "overwrite",
+    };
+    update_ini_key(
+        path,
+        PREFERENCES_SECTION,
+        "smart_extract",
+        if prefs.smart_extract { "true" } else { "false" },
+    )?;
+    update_ini_key(
+        path,
+        PREFERENCES_SECTION,
+        "open_after_complete",
+        if prefs.open_after_complete {
+            "true"
+        } else {
+            "false"
+        },
+    )?;
+    update_ini_key(path, PREFERENCES_SECTION, "default_overwrite", overwrite)?;
+    update_ini_key(
+        path,
+        PREFERENCES_SECTION,
+        "default_scan_files",
+        if prefs.default_scan_files {
+            "true"
+        } else {
+            "false"
+        },
+    )?;
+    update_ini_key(
+        path,
+        PREFERENCES_SECTION,
+        "default_threads",
+        &prefs.default_threads.to_string(),
+    )?;
+    Ok(())
 }
 
 fn settings_search_paths() -> Vec<PathBuf> {
@@ -164,6 +269,8 @@ fn settings_search_paths() -> Vec<PathBuf> {
 
 fn user_settings_path() -> Option<PathBuf> {
     env::var_os("LOCALAPPDATA")
+        .or_else(|| env::var_os("XDG_CONFIG_HOME"))
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").into_os_string()))
         .map(PathBuf::from)
         .map(|root| root.join(SETTINGS_DIR_NAME).join(SETTINGS_FILE_NAME))
 }
@@ -178,39 +285,122 @@ fn read_settings_file(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
-fn read_settings_key(path: &Path, key: &str) -> Option<String> {
-    read_settings_file(path).and_then(|contents| parse_ini_value(&contents, SETTINGS_SECTION, key))
+fn read_settings_key(path: &Path, section: &str, key: &str) -> Option<String> {
+    read_settings_file(path).and_then(|contents| parse_ini_value(&contents, section, key))
 }
 
-fn write_settings_file(
-    path: &Path,
-    language_value: Option<&str>,
-    theme_value: Option<&str>,
-    auto_update_value: Option<bool>,
-) -> Result<()> {
+/// Update or insert a single `key=value` inside `[section]` without disturbing any other
+/// sections, keys, or comments in the INI file.
+fn update_ini_key(path: &Path, section: &str, key: &str, value: &str) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("Settings file path has no parent: {}", path.display()))?;
     fs::create_dir_all(parent)
         .with_context(|| format!("Failed to create settings directory {}", parent.display()))?;
 
-    let mut lines = vec![
-        "; FastZIP user preferences".to_string(),
-        format!("[{}]", SETTINGS_SECTION),
-    ];
-    if let Some(lang) = language_value {
-        lines.push(format!("{}={}", LANGUAGE_KEY, lang));
-    }
-    if let Some(theme) = theme_value {
-        lines.push(format!("{}={}", THEME_KEY, theme));
-    }
-    if let Some(enabled) = auto_update_value {
-        lines.push(format!("{}={}", AUTOUPDATE_KEY, enabled));
-    }
-    let contents = lines.join("\r\n") + "\r\n";
-    fs::write(path, contents)
+    let existing = fs::read_to_string(path).unwrap_or_default();
+    let updated = upsert_ini_section_key(&existing, section, key, value);
+    fs::write(path, updated)
         .with_context(|| format!("Failed to write settings file {}", path.display()))?;
     Ok(())
+}
+
+fn upsert_ini_section_key(existing: &str, section: &str, key: &str, value: &str) -> String {
+    let mut lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
+    let mut target_section_start: Option<usize> = None;
+    let mut target_section_end: Option<usize> = None;
+    let mut in_target = false;
+
+    for (idx, raw_line) in lines.iter().enumerate() {
+        let trimmed = raw_line.trim();
+        if let Some(sec_name) = trimmed
+            .strip_prefix('[')
+            .and_then(|v| v.strip_suffix(']'))
+            .map(str::trim)
+        {
+            if in_target {
+                target_section_end = Some(idx);
+                break;
+            }
+            if sec_name.eq_ignore_ascii_case(section) {
+                in_target = true;
+                target_section_start = Some(idx);
+            }
+            continue;
+        }
+
+        if in_target
+            && !trimmed.is_empty()
+            && !trimmed.starts_with(';')
+            && !trimmed.starts_with('#')
+            && let Some((existing_key, _)) = trimmed.split_once('=')
+            && existing_key.trim().eq_ignore_ascii_case(key)
+        {
+            lines[idx] = format!("{key}={value}");
+            return format_ini_lines(&lines);
+        }
+    }
+
+    if let Some(section_start) = target_section_start {
+        let insert_at = target_section_end.unwrap_or(lines.len());
+        // Insert before trailing blank lines at the end of the target section
+        let mut pos = insert_at;
+        while pos > section_start + 1 && lines[pos - 1].trim().is_empty() {
+            pos -= 1;
+        }
+        lines.insert(pos, format!("{key}={value}"));
+    } else {
+        if lines.is_empty() {
+            lines.push("; FastZIP user preferences".to_string());
+        } else if !lines.last().is_some_and(|l| l.trim().is_empty()) {
+            lines.push(String::new());
+        }
+        lines.push(format!("[{section}]"));
+        lines.push(format!("{key}={value}"));
+    }
+
+    format_ini_lines(&lines)
+}
+
+fn remove_ini_key(existing: &str, section: &str, key: &str) -> String {
+    let mut output: Vec<String> = Vec::new();
+    let mut in_target = false;
+
+    for raw_line in existing.lines() {
+        let trimmed = raw_line.trim();
+        if let Some(sec_name) = trimmed
+            .strip_prefix('[')
+            .and_then(|v| v.strip_suffix(']'))
+            .map(str::trim)
+        {
+            in_target = sec_name.eq_ignore_ascii_case(section);
+            output.push(raw_line.to_string());
+            continue;
+        }
+
+        if in_target
+            && !trimmed.is_empty()
+            && !trimmed.starts_with(';')
+            && !trimmed.starts_with('#')
+        {
+            if let Some((existing_key, _)) = trimmed.split_once('=') {
+                if existing_key.trim().eq_ignore_ascii_case(key) {
+                    continue;
+                }
+            }
+        }
+
+        output.push(raw_line.to_string());
+    }
+
+    format_ini_lines(&output)
+}
+
+fn format_ini_lines(lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.join("\r\n") + "\r\n"
 }
 
 fn parse_ini_value(contents: &str, target_section: &str, target_key: &str) -> Option<String> {
@@ -353,10 +543,7 @@ fn delete_autostart_value(root: HKEY) -> Result<()> {
 
     let value_name = wide_null(OsStr::new(AUTOSTART_VALUE_NAME));
     let status = unsafe { RegDeleteValueW(key, value_name.as_ptr()) };
-    if status == ERROR_FILE_NOT_FOUND {
-        return Ok(());
-    }
-    if status == 0 {
+    if status == ERROR_FILE_NOT_FOUND || status == 0 {
         return Ok(());
     }
     if status == ERROR_ACCESS_DENIED {
@@ -386,8 +573,6 @@ fn wide_null(value: &OsStr) -> Vec<u16> {
 
 // --- Presets ---
 
-const PRESETS_SECTION: &str = "presets";
-
 pub fn load_preset(name: &str) -> Option<String> {
     for path in settings_search_paths() {
         let Some(contents) = read_settings_file(&path) else {
@@ -403,75 +588,7 @@ pub fn load_preset(name: &str) -> Option<String> {
 pub fn save_preset(name: &str, value: &str) -> Result<PathBuf> {
     let path = user_settings_path()
         .ok_or_else(|| anyhow!("LOCALAPPDATA is not available for FastZIP settings"))?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow!("Settings file path has no parent: {}", path.display()))?;
-    fs::create_dir_all(parent)
-        .with_context(|| format!("Failed to create settings directory {}", parent.display()))?;
-
-    let mut content = String::new();
-    let mut found_section = false;
-    let mut replaced = false;
-
-    if let Ok(existing) = fs::read_to_string(&path) {
-        let mut in_presets = false;
-        for raw_line in existing.lines() {
-            let trimmed = raw_line.trim();
-            if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
-                content.push_str(raw_line);
-                content.push_str("\r\n");
-                if in_presets && !found_section {
-                    content.push_str(&format!("{}={}\r\n", name, value));
-                    replaced = true;
-                    found_section = true;
-                }
-                continue;
-            }
-            if let Some(section_name) = trimmed
-                .strip_prefix('[')
-                .and_then(|v| v.strip_suffix(']'))
-                .map(str::trim)
-            {
-                if in_presets && !found_section {
-                    content.push_str(&format!("{}={}\r\n", name, value));
-                    replaced = true;
-                    found_section = true;
-                }
-                in_presets = section_name.eq_ignore_ascii_case(PRESETS_SECTION);
-                found_section = found_section || in_presets;
-                content.push_str(raw_line);
-                content.push_str("\r\n");
-                continue;
-            }
-            if in_presets && !replaced {
-                if let Some((key, _existing_value)) = trimmed.split_once('=') {
-                    if key.trim().eq_ignore_ascii_case(name) {
-                        content.push_str(&format!("{}={}\r\n", name, value));
-                        replaced = true;
-                        continue;
-                    }
-                }
-            }
-            content.push_str(raw_line);
-            content.push_str("\r\n");
-        }
-    }
-
-    if !found_section {
-        if !content.is_empty() && !content.ends_with("\r\n") {
-            content.push_str("\r\n");
-        }
-        content.push_str(&format!("[{}]\r\n", PRESETS_SECTION));
-        content.push_str(&format!("{}={}\r\n", name, value));
-    } else if !replaced {
-        if !content.ends_with("\r\n") {
-            content.push_str("\r\n");
-        }
-        content.push_str(&format!("{}={}\r\n", name, value));
-    }
-
-    fs::write(&path, content)
-        .with_context(|| format!("Failed to write settings file {}", path.display()))?;
+    update_ini_key(&path, PRESETS_SECTION, name, value)?;
     Ok(path)
 }
 
@@ -601,34 +718,79 @@ pub fn delete_preset(name: &str) -> Result<()> {
         Err(_) => return Ok(()),
     };
 
-    let mut output = String::new();
-    let mut in_presets = false;
-    for raw_line in contents.lines() {
-        let trimmed = raw_line.trim();
-        if in_presets
-            && !trimmed.is_empty()
-            && !trimmed.starts_with(';')
-            && !trimmed.starts_with('#')
-            && !trimmed.starts_with('[')
-        {
-            if let Some((key, _value)) = trimmed.split_once('=') {
-                if key.trim().eq_ignore_ascii_case(name) {
-                    continue;
-                }
-            }
-        }
-        if let Some(section_name) = trimmed
-            .strip_prefix('[')
-            .and_then(|v| v.strip_suffix(']'))
-            .map(str::trim)
-        {
-            in_presets = section_name.eq_ignore_ascii_case(PRESETS_SECTION);
-        }
-        output.push_str(raw_line);
-        output.push_str("\r\n");
-    }
-
+    let output = remove_ini_key(&contents, PRESETS_SECTION, name);
     fs::write(&path, output)
         .with_context(|| format!("Failed to write settings file {}", path.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn ini_updates_preserve_other_sections_and_keys() {
+        let dir = tempdir().unwrap();
+        let ini_path = dir.path().join("settings.ini");
+
+        update_ini_key(
+            &ini_path,
+            PRESETS_SECTION,
+            "Ultra7z",
+            ".7z|ultra|deflate|8|yes",
+        )
+        .unwrap();
+        update_ini_key(&ini_path, SETTINGS_SECTION, LANGUAGE_KEY, "zh-CN").unwrap();
+        update_ini_key(&ini_path, SETTINGS_SECTION, THEME_KEY, "dark").unwrap();
+        update_ini_key(&ini_path, SETTINGS_SECTION, AUTOUPDATE_KEY, "false").unwrap();
+
+        let prefs = AppPreferences {
+            smart_extract: false,
+            open_after_complete: true,
+            default_overwrite: "skip".to_string(),
+            default_scan_files: true,
+            default_threads: 6,
+        };
+        save_app_preferences_to_path(&ini_path, &prefs).unwrap();
+
+        // Now update language again — presets, theme, auto_update, and preferences must remain!
+        update_ini_key(&ini_path, SETTINGS_SECTION, LANGUAGE_KEY, "ja").unwrap();
+
+        let contents = fs::read_to_string(&ini_path).unwrap();
+        assert_eq!(
+            parse_ini_value(&contents, PRESETS_SECTION, "Ultra7z"),
+            Some(".7z|ultra|deflate|8|yes".to_string())
+        );
+        assert_eq!(
+            parse_ini_value(&contents, SETTINGS_SECTION, LANGUAGE_KEY),
+            Some("ja".to_string())
+        );
+        assert_eq!(
+            parse_ini_value(&contents, SETTINGS_SECTION, THEME_KEY),
+            Some("dark".to_string())
+        );
+        assert_eq!(
+            parse_ini_value(&contents, SETTINGS_SECTION, AUTOUPDATE_KEY),
+            Some("false".to_string())
+        );
+        assert_eq!(
+            parse_ini_value(&contents, PREFERENCES_SECTION, "default_overwrite"),
+            Some("skip".to_string())
+        );
+        assert_eq!(
+            parse_ini_value(&contents, PREFERENCES_SECTION, "default_threads"),
+            Some("6".to_string())
+        );
+
+        let after_delete = remove_ini_key(&contents, PRESETS_SECTION, "Ultra7z");
+        assert_eq!(
+            parse_ini_value(&after_delete, PRESETS_SECTION, "Ultra7z"),
+            None
+        );
+        assert_eq!(
+            parse_ini_value(&after_delete, SETTINGS_SECTION, THEME_KEY),
+            Some("dark".to_string())
+        );
+    }
 }

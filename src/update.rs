@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
@@ -8,12 +10,20 @@ pub struct ReleaseInfo {
     pub body: String,
 }
 
+const LATEST_RELEASE_API_URL: &str =
+    "https://api.github.com/repos/cccccyccccc/fastZIP/releases/latest";
+const LATEST_RELEASE_FALLBACK_URL: &str = "https://github.com/cccccyccccc/fastZIP/releases/latest";
+
 pub fn check_latest_release() -> Result<Option<ReleaseInfo>> {
     let current = env!("CARGO_PKG_VERSION");
-    let url = "https://api.github.com/repos/ccccyccccc/fastZIP/releases/latest";
     let user_agent = format!("FastZIP/{}", current);
 
-    let response = ureq::get(url)
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(10))
+        .build();
+
+    let response = agent
+        .get(LATEST_RELEASE_API_URL)
         .set("User-Agent", &user_agent)
         .set("Accept", "application/vnd.github+json")
         .call()
@@ -23,50 +33,41 @@ pub fn check_latest_release() -> Result<Option<ReleaseInfo>> {
         .into_string()
         .with_context(|| "Failed to read GitHub response")?;
 
-    let tag = extract_json_string(&body, "tag_name")
+    parse_release_info(&body, current)
+}
+
+fn parse_release_info(json_body: &str, current_version: &str) -> Result<Option<ReleaseInfo>> {
+    let payload: serde_json::Value =
+        serde_json::from_str(json_body).with_context(|| "Invalid GitHub release JSON")?;
+
+    let tag = payload
+        .get("tag_name")
+        .and_then(|v| v.as_str())
         .unwrap_or("0.0.0")
         .trim_start_matches('v')
         .to_string();
 
-    if !is_newer(&tag, current) {
+    if !is_newer(&tag, current_version) {
         return Ok(None);
     }
 
-    let download_url = extract_json_string(&body, "html_url")
-        .unwrap_or("https://github.com/ccccyccccc/fastZIP/releases/latest")
+    let download_url = payload
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or(LATEST_RELEASE_FALLBACK_URL)
         .to_string();
 
-    let changelog = extract_json_string(&body, "body").unwrap_or("").to_string();
+    let changelog = payload
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
 
     Ok(Some(ReleaseInfo {
         version: tag,
         download_url,
         body: changelog,
     }))
-}
-
-fn extract_json_string<'a>(json: &'a str, key: &str) -> Option<&'a str> {
-    let search = format!("\"{}\"", key);
-    let after_key = json.find(&search)?;
-    let after = &json[after_key + search.len()..];
-    let after_colon = after.find(':')?;
-    let start = after[after_colon + 1..].find('"')? + after_colon + 1;
-    let val_start = start + 1;
-    let mut escaping = false;
-    for (i, ch) in after[val_start..].char_indices() {
-        if escaping {
-            escaping = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaping = true;
-            continue;
-        }
-        if ch == '"' {
-            return Some(&after[val_start..val_start + i]);
-        }
-    }
-    None
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
@@ -88,17 +89,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_extract_json_string() {
-        let json = r#"{"tag_name": "v0.2.0", "html_url": "https://example.com/releases/tag/v0.2.0", "body": "Release notes - Feature A - Bug fix B"}"#;
-        assert_eq!(extract_json_string(json, "tag_name"), Some("v0.2.0"));
+    fn test_parse_release_info_decodes_escaped_notes() {
+        let json = r#"{"tag_name": "v0.4.0", "html_url": "https://github.com/cccccyccccc/fastZIP/releases/tag/v0.4.0", "body": "Release notes:\n- Feature A\n- Bug fix B"}"#;
+        let info = parse_release_info(json, "0.3.0").unwrap().unwrap();
+        assert_eq!(info.version, "0.4.0");
         assert_eq!(
-            extract_json_string(json, "html_url"),
-            Some("https://example.com/releases/tag/v0.2.0")
+            info.download_url,
+            "https://github.com/cccccyccccc/fastZIP/releases/tag/v0.4.0"
         );
-        assert_eq!(
-            extract_json_string(json, "body"),
-            Some("Release notes - Feature A - Bug fix B")
-        );
+        assert_eq!(info.body, "Release notes:\n- Feature A\n- Bug fix B");
+    }
+
+    #[test]
+    fn test_parse_release_info_returns_none_for_same_or_older() {
+        let json = r#"{"tag_name": "v0.3.0", "html_url": "https://example.com", "body": ""}"#;
+        assert!(parse_release_info(json, "0.3.0").unwrap().is_none());
     }
 
     #[test]

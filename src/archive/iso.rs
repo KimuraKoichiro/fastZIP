@@ -227,3 +227,89 @@ where
     progress(data.len() as u64);
     Ok(())
 }
+
+/// Read up to `max_bytes` from a single file inside an ISO 9660 image.
+/// Returns `(bytes, total_file_size)`.
+pub(crate) fn read_iso_entry_preview(
+    path: &Path,
+    target_path: &Path,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, u64)> {
+    let file =
+        File::open(path).with_context(|| format!("Failed to open ISO file: {}", path.display()))?;
+    let reader = IsoReader { inner: file };
+    let mut iso = iso9660_simple::ISO9660::from_device(reader)
+        .ok_or_else(|| anyhow!("Failed to read ISO 9660 filesystem from {}", path.display()))?;
+
+    let target_norm = super::normalize_archive_rel_path(target_path);
+    let mut stack: Vec<StackFrame> = Vec::new();
+
+    {
+        let root_iter = iso.read_root();
+        for entry in &root_iter {
+            let name = &entry.name;
+            if name == "\0" || name == "\x01" || name.is_empty() {
+                continue;
+            }
+            let entry_path = PathBuf::from(name);
+            if entry.is_folder() {
+                stack.push(StackFrame {
+                    path: entry_path,
+                    lba: entry.lsb_position() as usize,
+                });
+            } else if super::normalize_archive_rel_path(&entry_path) == target_norm {
+                return read_iso_slice(
+                    path,
+                    entry.lsb_position() as usize,
+                    entry.file_size() as u64,
+                    max_bytes,
+                );
+            }
+        }
+    }
+
+    while let Some(frame) = stack.pop() {
+        let dir_iter = iso.read_directory(frame.lba);
+        for entry in &dir_iter {
+            let name = &entry.name;
+            if name == "\0" || name == "\x01" || name.is_empty() {
+                continue;
+            }
+            let entry_path = frame.path.join(name);
+            if entry.is_folder() {
+                stack.push(StackFrame {
+                    path: entry_path,
+                    lba: entry.lsb_position() as usize,
+                });
+            } else if super::normalize_archive_rel_path(&entry_path) == target_norm {
+                return read_iso_slice(
+                    path,
+                    entry.lsb_position() as usize,
+                    entry.file_size() as u64,
+                    max_bytes,
+                );
+            }
+        }
+    }
+
+    Err(anyhow!(
+        "Entry '{}' not found in ISO image {}",
+        target_path.display(),
+        path.display()
+    ))
+}
+
+fn read_iso_slice(
+    path: &Path,
+    lba: usize,
+    total_size: u64,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, u64)> {
+    let mut reader = File::open(path)?;
+    let byte_offset = (lba as u64) * (SECTOR_SIZE as u64);
+    reader.seek(SeekFrom::Start(byte_offset))?;
+    let to_read = (total_size as usize).min(max_bytes);
+    let mut data = vec![0u8; to_read];
+    reader.read_exact(&mut data)?;
+    Ok((data, total_size))
+}

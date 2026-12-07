@@ -1,7 +1,16 @@
 use std::env;
 
 use crate::localization;
-use crate::settings;
+use crate::settings::{self, AppPreferences};
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DecodedPreset {
+    pub format: crate::archive::CompressionFormat,
+    pub level: crate::archive::CompressionLevel,
+    pub zip_method: crate::archive::ZipCompressionMethod,
+    pub thread_count: u32,
+    pub encrypt_file_names: bool,
+}
 
 #[tauri::command]
 pub fn get_language() -> Result<String, String> {
@@ -62,6 +71,17 @@ pub fn set_auto_update_enabled(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+pub fn get_app_preferences() -> AppPreferences {
+    settings::load_app_preferences()
+}
+
+#[tauri::command]
+pub fn set_app_preferences(preferences: AppPreferences) -> Result<(), String> {
+    settings::save_app_preferences(&preferences).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 // ── Presets ─────────────────────────────────────────────────────────
 
 #[tauri::command]
@@ -99,4 +119,17 @@ pub fn encode_preset_value(
     encrypt_file_names: bool,
 ) -> String {
     settings::encode_preset_value(format, level, method, threads, encrypt_file_names)
+}
+
+#[tauri::command]
+pub fn decode_preset_value(value: String) -> Result<DecodedPreset, String> {
+    let (format, level, zip_method, thread_count, encrypt_file_names) =
+        settings::decode_preset_value(&value).map_err(|e| e.to_string())?;
+    Ok(DecodedPreset {
+        format,
+        level,
+        zip_method,
+        thread_count,
+        encrypt_file_names,
+    })
 }

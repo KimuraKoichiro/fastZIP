@@ -27,7 +27,17 @@ if not exist "%CARGO_EXE%" (
     goto :fail
 )
 
-"%CARGO_EXE%" build --release
+pushd "%SCRIPT_DIR%frontend" >nul
+call pnpm build
+set "EXIT_CODE=%ERRORLEVEL%"
+popd >nul
+if not "%EXIT_CODE%"=="0" (
+    echo.
+    echo [FastZIP] Frontend build failed with exit code %EXIT_CODE%.
+    goto :fail_with_code
+)
+
+"%CARGO_EXE%" build --release --bin sfx-stub --bin fastzip-cli -p fastzip-tauri
 set "EXIT_CODE=%ERRORLEVEL%"
 if not "%EXIT_CODE%"=="0" (
     echo.

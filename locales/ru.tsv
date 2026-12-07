@@ -341,3 +341,31 @@ Time	Время
 Ratio	Коэффициент
 Benchmark completed.	Тест завершен.
 Running benchmark, please wait...	Выполняется тест, подождите...
+Explorer	Проводник архивов
+Files	Файлы
+Tasks	Задачи
+Benchmark	Тест скорости
+Appearance	Оформление
+System	Система
+Open Archive	Открыть архив
+Create Archive	Создать архив
+Recent Archives	Недавние архивы
+Smart Extract	Умное извлечение
+Extract Selected	Извлечь выбранное
+Extract All	Извлечь всё
+Extract Options	Параметры извлечения
+Extract Now	Извлечь
+Test Integrity	Проверить целостность
+Checksums	Контрольные суммы
+Tree View	Дерево
+Flat View	Плоский список
+Close Archive	Закрыть архив
+Search entries...	Поиск файлов...
+Password Required	Требуется пароль
+Unlock	Разблокировать
+Start Compression	Начать сжатие
+Save As	Сохранить как
+Compression Engines	Движки сжатия
+About FastZIP	О программе FastZIP
+Command Palette	Палитра команд
+Activity Logs	Журнал событий

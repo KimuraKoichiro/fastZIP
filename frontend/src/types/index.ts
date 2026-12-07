@@ -1,15 +1,46 @@
-// ── Archive types (mirrors Rust serde derives) ──────────────────────
+export type PageKey =
+  | "explorer"
+  | "compress"
+  | "files"
+  | "tasks"
+  | "benchmark"
+  | "logs"
+  | "settings";
 
 export type ArchiveFormat =
-  | "seven_zip" | "zip" | "tar" | "tar_gz" | "tar_bz2" | "tar_xz"
-  | "gz" | "bz2" | "xz" | "zst" | "tar_zst" | "lz4" | "tar_lz4"
-  | "rar" | "wim" | "iso";
+  | "seven_zip"
+  | "zip"
+  | "tar"
+  | "tar_gz"
+  | "tar_bz2"
+  | "tar_xz"
+  | "gz"
+  | "bz2"
+  | "xz"
+  | "zst"
+  | "tar_zst"
+  | "lz4"
+  | "tar_lz4"
+  | "rar"
+  | "wim"
+  | "iso";
 
 export type BackendKind = "native" | "rar_adapter";
 
 export type CompressionFormat =
-  | "seven_zip" | "zip" | "tar" | "tar_gz" | "tar_bz2" | "tar_xz"
-  | "gz" | "bz2" | "xz" | "zst" | "tar_zst" | "lz4" | "tar_lz4";
+  | "seven_zip"
+  | "zip"
+  | "tar"
+  | "tar_gz"
+  | "tar_bz2"
+  | "tar_xz"
+  | "gz"
+  | "bz2"
+  | "xz"
+  | "zst"
+  | "tar_zst"
+  | "lz4"
+  | "tar_lz4";
 
 export type CompressionLevel = "fastest" | "fast" | "normal" | "maximum" | "ultra";
 
@@ -17,9 +48,17 @@ export type ZipCompressionMethod = "deflate" | "stored" | "bzip2" | "zstd" | "xz
 
 export type OverwriteMode = "overwrite" | "skip" | "error";
 
-export type FilenameEncoding = "utf8" | "auto" | "shift_jis" | "gbk" | "euc_kr" | "windows1251";
+export type FilenameEncoding =
+  | "utf8"
+  | "auto"
+  | "shift_jis"
+  | "gbk"
+  | "euc_kr"
+  | "windows1251";
 
 export type HashAlgorithm = "crc32" | "sha256" | "blake3";
+
+export type ThemeMode = "light" | "dark" | "system";
 
 export interface ArchiveEntry {
   path: string;
@@ -46,19 +85,30 @@ export interface BackendStatus {
   formats: string[];
 }
 
-export interface ExtractOptions {
-  output_dir: string;
+export type PreviewKind = "text" | "image" | "binary";
+
+export interface EntryPreview {
+  path: string;
+  total_size: number | null;
+  preview_bytes: number;
+  truncated: boolean;
+  kind: PreviewKind;
+  mime_type: string;
+  text_content: string | null;
+  base64_data: string | null;
+  hex_dump: string | null;
+}
+
+export interface ExtractRequest {
+  path: string;
+  output_dir: string | null;
   overwrite_mode: OverwriteMode;
   keep_paths: boolean;
   password: string | null;
   filename_encoding: FilenameEncoding;
   scan_files: boolean;
-}
-
-export interface ExtractionReport {
-  output_dir: string;
-  files_written: number;
-  directories_created: number;
+  selected_entries: string[] | null;
+  smart_extract: boolean;
 }
 
 export interface CompressionOptions {
@@ -72,12 +122,12 @@ export interface CompressionOptions {
   sfx: boolean;
 }
 
-export interface CompressionReport {
-  archive_path: string;
-  files_added: number;
-  directories_added: number;
-  input_bytes: number;
-  output_bytes: number;
+export interface CompressRequest {
+  sources: string[];
+  output_path: string;
+  options: CompressionOptions;
+  excluded_paths?: string[];
+  exclude_patterns?: string[];
 }
 
 export interface TestReport {
@@ -86,9 +136,8 @@ export interface TestReport {
   entries_tested: number;
   entries_failed: number;
   bytes_read: number;
-  elapsed: number; // seconds (f64)
+  elapsed: number;
   errors: string[];
-  is_healthy?: boolean;
 }
 
 export interface ChecksumResult {
@@ -98,14 +147,36 @@ export interface ChecksumResult {
   elapsed: number;
 }
 
+export type DataKind = "compressible" | "incompressible";
+
 export interface BenchmarkEntry {
   format: CompressionFormat;
   level: CompressionLevel;
+  data_kind: DataKind;
   input_bytes: number;
   output_bytes: number;
   elapsed: number;
-  compression_ratio?: number;
-  throughput_mbps?: number;
+}
+
+export interface BenchmarkProgressEvent {
+  task_id: number;
+  completed: number;
+  total: number;
+  entry: BenchmarkEntry;
+}
+
+export interface BenchmarkCompletedEvent {
+  task_id: number;
+  entries: BenchmarkEntry[];
+}
+
+export interface BenchmarkFailedEvent {
+  task_id: number;
+  error: string;
+}
+
+export interface BenchmarkCanceledEvent {
+  task_id: number;
 }
 
 export interface ReleaseInfo {
@@ -118,11 +189,53 @@ export interface FileInfo {
   path: string;
   name: string;
   is_dir: boolean;
+  is_hidden: boolean;
+  is_archive: boolean;
   size: number;
   modified_secs: number;
 }
 
-// ── Task event payloads ─────────────────────────────────────────────
+export interface QuickPlace {
+  label: string;
+  path: string;
+  kind: "drive" | "home" | "desktop" | "downloads" | "documents";
+}
+
+export interface PathStat {
+  path: string;
+  name: string;
+  is_dir: boolean;
+  size: number;
+  file_count: number;
+}
+
+export interface AppPreferences {
+  smart_extract: boolean;
+  open_after_complete: boolean;
+  default_overwrite: OverwriteMode;
+  default_scan_files: boolean;
+  default_threads: number;
+}
+
+export interface SystemInfo {
+  cpu_count: number;
+  os: string;
+  version: string;
+  sfx_available: boolean;
+  amsi_available: boolean;
+}
+
+export type LaunchIntent =
+  | { kind: "open_archive"; path: string }
+  | { kind: "compress"; sources: string[]; format: CompressionFormat | null };
+
+export interface DecodedPreset {
+  format: CompressionFormat;
+  level: CompressionLevel;
+  zip_method: ZipCompressionMethod;
+  thread_count: number;
+  encrypt_file_names: boolean;
+}
 
 export interface TaskProgressEvent {
   task_id: number;
@@ -130,10 +243,17 @@ export interface TaskProgressEvent {
   total_bytes: number;
   elapsed: number;
   speed_mbps: number;
+  eta_secs: number | null;
 }
 
 export interface TaskCompletedEvent {
   task_id: number;
+  output_path: string;
+  files_processed: number;
+  directories_created: number;
+  input_bytes: number;
+  output_bytes: number;
+  elapsed: number;
 }
 
 export interface TaskFailedEvent {
@@ -144,8 +264,6 @@ export interface TaskFailedEvent {
 export interface TaskCanceledEvent {
   task_id: number;
 }
-
-// ── Locale ──────────────────────────────────────────────────────────
 
 export interface AppLocale {
   code: string;

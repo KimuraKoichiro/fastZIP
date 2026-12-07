@@ -1,100 +1,239 @@
-import { invoke } from "@tauri-apps/api/core";
+import { useState } from "react";
+import {
+  ArrowUpRight,
+  CheckCircle,
+  CircleNotch,
+  FileArchive,
+  FolderOpen,
+  ListChecks,
+  Prohibit,
+  Trash,
+  WarningCircle,
+  X,
+} from "@phosphor-icons/react";
 import { useTaskStore } from "../state/taskStore";
-import { useTauriEvent } from "../hooks/useTauriEvent";
-import type { TaskProgressEvent, TaskCompletedEvent, TaskFailedEvent, TaskCanceledEvent } from "../types";
+import { useUIStore } from "../state/uiStore";
+import { useExplorerStore } from "../state/explorerStore";
+import { useI18n } from "../hooks/useI18n";
+import { tauriInvoke } from "../lib/tauri";
+import { formatBytes, formatDuration, formatEta, formatRatio } from "../lib/format";
+
+type FilterKind = "all" | "running" | "completed" | "failed";
 
 export default function TasksPage() {
+  const { t } = useI18n();
   const tasks = useTaskStore((s) => s.tasks);
-  const updateProgress = useTaskStore((s) => s.updateProgress);
-  const completeTask = useTaskStore((s) => s.completeTask);
-  const failTask = useTaskStore((s) => s.failTask);
   const cancelTaskStore = useTaskStore((s) => s.cancelTask);
-  const clearTasks = useTaskStore((s) => s.clearTasks);
+  const clearCompleted = useTaskStore((s) => s.clearCompleted);
+  const setPage = useUIStore((s) => s.setPage);
+  const [filter, setFilter] = useState<FilterKind>("all");
 
-  useTauriEvent<TaskProgressEvent>("task-progress", (p) => {
-    updateProgress(p.task_id, p.bytes_processed, p.speed_mbps, p.elapsed);
+  const filtered = tasks.filter((item) => {
+    if (filter === "running") return item.status === "running";
+    if (filter === "completed") return item.status === "completed";
+    if (filter === "failed") return item.status === "failed" || item.status === "canceled";
+    return true;
   });
-  useTauriEvent<TaskCompletedEvent>("task-completed", (p) => completeTask(p.task_id));
-  useTauriEvent<TaskFailedEvent>("task-failed", (p) => failTask(p.task_id, p.error));
-  useTauriEvent<TaskCanceledEvent>("task-canceled", (p) => cancelTaskStore(p.task_id));
 
   const cancel = (taskId: number) => {
-    invoke("cancel_archive_task", { taskId });
+    tauriInvoke("cancel_archive_task", { taskId }).catch(() => {});
     cancelTaskStore(taskId);
   };
 
-  const activeCount = tasks.filter((t) => t.status === "running").length;
-
   return (
-    <div className="flex flex-col h-full gap-4">
-      <div className="flex items-center justify-between">
-        <h2 className="text-xl font-bold">
-          Tasks {activeCount > 0 && <span className="text-sm text-blue-600">({activeCount} active)</span>}
-        </h2>
-        {tasks.length > 0 && (
-          <button onClick={clearTasks} className="px-3 py-1.5 text-xs text-gray-500 hover:text-red-600 rounded-lg border border-gray-200 dark:border-gray-700">
-            Clear all
+    <div className="flex-1 min-h-0 flex flex-col bg-canvas">
+      {/* Header */}
+      <div className="bg-surface border-b border-line-subtle px-5 py-3 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-3">
+          <h2 className="text-sm font-semibold text-ink-primary">{t("Task Queue")}</h2>
+          <div className="flex rounded-lg border border-line-subtle bg-elevated p-0.5 text-[11px]">
+            {(["all", "running", "completed", "failed"] as FilterKind[]).map((key) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                className={`px-2.5 py-1 rounded-md font-medium capitalize transition-colors ${
+                  filter === key
+                    ? "bg-surface text-accent-fg shadow-sm"
+                    : "text-ink-secondary hover:text-ink-primary"
+                }`}
+              >
+                {t(key.charAt(0).toUpperCase() + key.slice(1))}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {tasks.some((item) => item.status !== "running") && (
+          <button
+            type="button"
+            onClick={clearCompleted}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-line-subtle bg-elevated hover:bg-hover text-xs text-ink-secondary hover:text-ink-primary transition-colors"
+          >
+            <Trash size={13} />
+            <span>{t("Clear Completed")}</span>
           </button>
         )}
       </div>
 
-      {tasks.length === 0 && (
-        <p className="text-gray-400 text-sm">No tasks yet. Start an extraction or compression to see progress here.</p>
-      )}
-
-      <div className="flex-1 min-h-0 overflow-auto space-y-2">
-        {tasks.map((t) => (
-          <div key={t.id} className="border border-gray-200 dark:border-gray-700 rounded-lg p-4">
-            <div className="flex items-center justify-between mb-2">
-              <div>
-                <span className="text-sm font-medium">{t.label}</span>
-                <span className={`ml-2 text-xs px-2 py-0.5 rounded-full ${
-                  t.status === "running" ? "bg-blue-100 text-blue-700" :
-                  t.status === "completed" ? "bg-green-100 text-green-700" :
-                  t.status === "failed" ? "bg-red-100 text-red-700" :
-                  "bg-gray-100 text-gray-500"
-                }`}>
-                  {t.status}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-gray-500">
-                  {t.speedMbps.toFixed(1)} MB/s &middot; {formatDuration(t.elapsed)}
-                </span>
-                {t.status === "running" && (
-                  <button onClick={() => cancel(t.id)} className="px-2 py-1 text-xs text-red-600 hover:bg-red-50 rounded">
-                    Cancel
-                  </button>
-                )}
-              </div>
-            </div>
-            {t.status === "running" && (
-              <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-1.5">
-                <div
-                  className="bg-blue-600 h-1.5 rounded-full transition-all duration-150"
-                  style={{ width: `${Math.min(100, t.totalBytes > 0 ? (t.bytesProcessed / t.totalBytes) * 100 : 50)}%` }}
-                />
-              </div>
-            )}
-            <div className="mt-1 text-xs text-gray-500">{formatBytes(t.bytesProcessed)}</div>
-            {t.error && <p className="mt-1 text-xs text-red-600">{t.error}</p>}
+      {/* Task List */}
+      <div className="flex-1 min-h-0 overflow-auto p-5">
+        {filtered.length === 0 ? (
+          <div className="max-w-md mx-auto mt-14 rounded-2xl border border-line-subtle bg-surface p-8 text-center space-y-2">
+            <ListChecks size={32} weight="duotone" className="mx-auto text-ink-muted" />
+            <h3 className="text-sm font-semibold text-ink-primary">{t("No tasks yet")}</h3>
+            <p className="text-xs text-ink-secondary">
+              {t("Start an extraction or compression to see live progress here.")}
+            </p>
           </div>
-        ))}
+        ) : (
+          <div className="max-w-4xl mx-auto space-y-2.5">
+            {filtered.map((task) => {
+              const pct =
+                task.status === "completed"
+                  ? 100
+                  : task.totalBytes > 0
+                    ? Math.min(100, Math.round((task.bytesProcessed / task.totalBytes) * 100))
+                    : 0;
+              const eta = formatEta(task.etaSecs);
+
+              return (
+                <div
+                  key={task.id}
+                  className="rounded-xl border border-line-subtle bg-surface p-4 space-y-2.5 shadow-panel"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono text-[10px] font-semibold uppercase ${
+                          task.kind === "extract"
+                            ? "bg-sky-500/15 text-sky-500"
+                            : "bg-indigo-500/15 text-indigo-400"
+                        }`}
+                      >
+                        {task.kind}
+                      </span>
+                      <span className="text-xs font-semibold text-ink-primary truncate">
+                        {task.label}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                          task.status === "running"
+                            ? "bg-accent-soft text-accent-fg"
+                            : task.status === "completed"
+                              ? "bg-emerald-500/15 text-emerald-500"
+                              : task.status === "failed"
+                                ? "bg-red-500/15 text-red-500"
+                                : "bg-elevated text-ink-muted"
+                        }`}
+                      >
+                        {task.status === "running" && (
+                          <CircleNotch size={11} weight="bold" className="animate-spin" />
+                        )}
+                        {task.status === "completed" && <CheckCircle size={11} weight="fill" />}
+                        {task.status === "failed" && <WarningCircle size={11} weight="fill" />}
+                        {task.status === "canceled" && <Prohibit size={11} />}
+                        <span>{t(task.status.charAt(0).toUpperCase() + task.status.slice(1))}</span>
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 text-xs font-mono text-ink-muted tabular-nums">
+                      {task.status === "running" && (
+                        <>
+                          <span>{task.speedMbps.toFixed(1)} MB/s</span>
+                          <span>·</span>
+                          <span>{formatDuration(task.elapsed)}</span>
+                          {eta && <span>· ETA {eta}</span>}
+                          <button
+                            type="button"
+                            onClick={() => cancel(task.id)}
+                            className="ml-1 inline-flex items-center gap-1 px-2 py-1 rounded-md bg-red-500/10 text-red-500 hover:bg-red-500/20 font-sans text-[11px] font-medium"
+                          >
+                            <X size={11} weight="bold" />
+                            <span>{t("Cancel")}</span>
+                          </button>
+                        </>
+                      )}
+
+                      {task.status === "completed" && (
+                        <span>{formatDuration(task.elapsed)}</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {task.status === "running" && (
+                    <div className="space-y-1">
+                      <div className="w-full h-1.5 rounded-full bg-elevated overflow-hidden">
+                        <div
+                          className={`h-full rounded-full bg-accent transition-all duration-150 ${
+                            task.totalBytes === 0 ? "animate-pulse w-1/2" : ""
+                          }`}
+                          style={task.totalBytes > 0 ? { width: `${pct}%` } : undefined}
+                        />
+                      </div>
+                      <div className="flex justify-between text-[11px] font-mono text-ink-muted tabular-nums">
+                        <span>
+                          {formatBytes(task.bytesProcessed)}
+                          {task.totalBytes > 0 ? ` / ${formatBytes(task.totalBytes)}` : ""}
+                        </span>
+                        {task.totalBytes > 0 && <span>{pct}%</span>}
+                      </div>
+                    </div>
+                  )}
+
+                  {task.status === "completed" && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                      <div className="text-[11px] text-ink-secondary font-mono truncate max-w-xl">
+                        {task.outputPath ?? task.targetPath}
+                        {task.filesProcessed != null && ` · ${task.filesProcessed} files`}
+                        {task.kind === "compress" &&
+                          task.inputBytes &&
+                          task.outputBytes &&
+                          ` · ${formatBytes(task.inputBytes)} -> ${formatBytes(task.outputBytes)} (${formatRatio(
+                            task.outputBytes,
+                            task.inputBytes,
+                          )})`}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            tauriInvoke("reveal_in_explorer", {
+                              path: task.outputPath ?? task.targetPath,
+                            }).catch(() => {})
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-[11px] font-medium text-ink-primary"
+                        >
+                          <FolderOpen size={12} />
+                          <span>{t("Open Folder")}</span>
+                        </button>
+                        {task.kind === "compress" && task.outputPath && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPage("explorer");
+                              useExplorerStore.getState().openArchive(task.outputPath!);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-accent-soft text-accent-fg text-[11px] font-medium hover:opacity-90"
+                          >
+                            <FileArchive size={12} />
+                            <span>{t("Inspect Archive")}</span>
+                            <ArrowUpRight size={11} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {task.error && (
+                    <p className="text-xs text-red-500 font-mono break-all">{task.error}</p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1073741824) return `${(bytes / 1048576).toFixed(1)} MB`;
-  return `${(bytes / 1073741824).toFixed(2)} GB`;
-}
-
-function formatDuration(secs: number): string {
-  if (secs < 60) return `${secs.toFixed(0)}s`;
-  const m = Math.floor(secs / 60);
-  const s = Math.floor(secs % 60);
-  return `${m}m ${s}s`;
 }
