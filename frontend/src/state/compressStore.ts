@@ -53,8 +53,8 @@ interface CompressState {
 }
 
 function defaultThreadCount(): number {
-  const hw = typeof navigator !== "undefined" && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 4;
-  return Math.max(1, Math.min(8, hw));
+  const hw = typeof navigator !== "undefined" && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 8;
+  return Math.max(1, Math.min(32, hw));
 }
 
 export const useCompressStore = create<CompressState>()((set, get) => ({

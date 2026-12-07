@@ -1,10 +1,9 @@
-use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use bzip2::read::BzDecoder;
-use flate2::read::GzDecoder;
+use bzip2::read::MultiBzDecoder;
+use flate2::read::MultiGzDecoder;
 use lz4_flex::frame::FrameDecoder as Lz4FrameDecoder;
 use serde::{Deserialize, Serialize};
 use sevenz_rust2::ArchiveReader as SevenZReader;
@@ -16,8 +15,8 @@ use zstd::stream::Decoder as ZstdDecoder;
 use crate::encoding::{FilenameEncoding, decode_zip_filename};
 
 use super::{
-    ArchiveEntry, ArchiveFormat, iso, native, normalize_archive_rel_path, open_context,
-    sanitize_relative_path, single_file_output_name,
+    ArchiveFormat, iso, native, normalize_archive_rel_path, sanitize_relative_path,
+    single_file_output_name,
 };
 
 const MAX_TEXT_PREVIEW_BYTES: usize = 512 * 1024;
@@ -52,7 +51,6 @@ pub(crate) fn read_entry_preview(
     encoding: FilenameEncoding,
 ) -> Result<EntryPreview> {
     let format = ArchiveFormat::detect(archive_path)?;
-    let resolved = native::resolve_archive_input(archive_path)?;
     let is_image_ext = image_mime_for_path(entry_path).is_some();
     let max_bytes = if is_image_ext {
         MAX_IMAGE_PREVIEW_BYTES
@@ -60,101 +58,105 @@ pub(crate) fn read_entry_preview(
         MAX_TEXT_PREVIEW_BYTES
     };
 
-    let result = (|| -> Result<(Vec<u8>, Option<u64>)> {
-        match format {
-            ArchiveFormat::Zip => preview_zip(
-                &resolved.physical_path,
-                entry_path,
-                password,
-                encoding,
-                max_bytes,
-            ),
-            ArchiveFormat::SevenZip => {
-                preview_7z(&resolved.physical_path, entry_path, password, max_bytes)
-            }
-            ArchiveFormat::Tar => preview_tar(
-                native::open_archive(&resolved.physical_path)?,
-                entry_path,
-                max_bytes,
-            ),
-            ArchiveFormat::TarGz => preview_tar(
-                GzDecoder::new(native::open_archive(&resolved.physical_path)?),
-                entry_path,
-                max_bytes,
-            ),
-            ArchiveFormat::TarBz2 => preview_tar(
-                BzDecoder::new(native::open_archive(&resolved.physical_path)?),
-                entry_path,
-                max_bytes,
-            ),
-            ArchiveFormat::TarXz => preview_tar(
-                XzDecoder::new(native::open_archive(&resolved.physical_path)?),
-                entry_path,
-                max_bytes,
-            ),
-            ArchiveFormat::TarZst => preview_tar(
-                ZstdDecoder::new(native::open_archive(&resolved.physical_path)?)?,
-                entry_path,
-                max_bytes,
-            ),
-            ArchiveFormat::TarLz4 => preview_tar(
-                Lz4FrameDecoder::new(native::open_archive(&resolved.physical_path)?),
-                entry_path,
-                max_bytes,
-            ),
-            ArchiveFormat::Gz => preview_single_file(
-                GzDecoder::new(native::open_archive(&resolved.physical_path)?),
-                &resolved.logical_path,
+    let (mut bytes, total_size) = match format {
+        ArchiveFormat::Zip => preview_zip(archive_path, entry_path, password, encoding, max_bytes)?,
+        ArchiveFormat::SevenZip => preview_7z(archive_path, entry_path, password, max_bytes)?,
+        ArchiveFormat::Tar => preview_tar(
+            native::open_archive_input_reader(archive_path)?.0,
+            entry_path,
+            max_bytes,
+        )?,
+        ArchiveFormat::TarGz => preview_tar(
+            MultiGzDecoder::new(native::open_archive_input_reader(archive_path)?.0),
+            entry_path,
+            max_bytes,
+        )?,
+        ArchiveFormat::TarBz2 => preview_tar(
+            MultiBzDecoder::new(native::open_archive_input_reader(archive_path)?.0),
+            entry_path,
+            max_bytes,
+        )?,
+        ArchiveFormat::TarXz => preview_tar(
+            XzDecoder::new(native::open_archive_input_reader(archive_path)?.0),
+            entry_path,
+            max_bytes,
+        )?,
+        ArchiveFormat::TarZst => preview_tar(
+            ZstdDecoder::new(native::open_archive_input_reader(archive_path)?.0)?,
+            entry_path,
+            max_bytes,
+        )?,
+        ArchiveFormat::TarLz4 => preview_tar(
+            Lz4FrameDecoder::new(native::open_archive_input_reader(archive_path)?.0),
+            entry_path,
+            max_bytes,
+        )?,
+        ArchiveFormat::Gz => {
+            let (reader, logical_path) = native::open_archive_input_reader(archive_path)?;
+            preview_single_file(
+                MultiGzDecoder::new(reader),
+                &logical_path,
                 ".gz",
                 entry_path,
                 max_bytes,
-            ),
-            ArchiveFormat::Bz2 => preview_single_file(
-                BzDecoder::new(native::open_archive(&resolved.physical_path)?),
-                &resolved.logical_path,
+            )?
+        }
+        ArchiveFormat::Bz2 => {
+            let (reader, logical_path) = native::open_archive_input_reader(archive_path)?;
+            preview_single_file(
+                MultiBzDecoder::new(reader),
+                &logical_path,
                 ".bz2",
                 entry_path,
                 max_bytes,
-            ),
-            ArchiveFormat::Xz => preview_single_file(
-                XzDecoder::new(native::open_archive(&resolved.physical_path)?),
-                &resolved.logical_path,
+            )?
+        }
+        ArchiveFormat::Xz => {
+            let (reader, logical_path) = native::open_archive_input_reader(archive_path)?;
+            preview_single_file(
+                XzDecoder::new(reader),
+                &logical_path,
                 ".xz",
                 entry_path,
                 max_bytes,
-            ),
-            ArchiveFormat::Zst => preview_single_file(
-                ZstdDecoder::new(native::open_archive(&resolved.physical_path)?)?,
-                &resolved.logical_path,
+            )?
+        }
+        ArchiveFormat::Zst => {
+            let (reader, logical_path) = native::open_archive_input_reader(archive_path)?;
+            preview_single_file(
+                ZstdDecoder::new(reader)?,
+                &logical_path,
                 ".zst",
                 entry_path,
                 max_bytes,
-            ),
-            ArchiveFormat::Lz4 => preview_single_file(
-                Lz4FrameDecoder::new(native::open_archive(&resolved.physical_path)?),
-                &resolved.logical_path,
+            )?
+        }
+        ArchiveFormat::Lz4 => {
+            let (reader, logical_path) = native::open_archive_input_reader(archive_path)?;
+            preview_single_file(
+                Lz4FrameDecoder::new(reader),
+                &logical_path,
                 ".lz4",
                 entry_path,
                 max_bytes,
-            ),
-            ArchiveFormat::Iso => {
-                let (bytes, total) =
-                    iso::read_iso_entry_preview(&resolved.physical_path, entry_path, max_bytes)?;
-                Ok((bytes, Some(total)))
-            }
-            ArchiveFormat::Rar => {
-                bail!(
-                    "In-memory preview is not supported for RAR archives. Extract the file to view it."
-                )
-            }
-            ArchiveFormat::Wim => {
-                bail!("Preview is not supported for WIM metadata entries.")
-            }
+            )?
         }
-    })();
-
-    resolved.cleanup();
-    let (mut bytes, total_size) = result?;
+        ArchiveFormat::Iso => {
+            let resolved = native::resolve_archive_input(archive_path)?;
+            let res = iso::read_iso_entry_preview(&resolved.physical_path, entry_path, max_bytes);
+            resolved.cleanup();
+            let (bytes, total) = res?;
+            (bytes, Some(total))
+        }
+        ArchiveFormat::Rar => {
+            bail!(
+                "In-memory preview is not supported for RAR archives. Extract the file to view it."
+            )
+        }
+        ArchiveFormat::Wim => {
+            bail!("Preview is not supported for WIM metadata entries.")
+        }
+    };
 
     let over_limit = bytes.len() > max_bytes;
     if over_limit {
@@ -230,14 +232,14 @@ fn preview_zip(
     encoding: FilenameEncoding,
     max_bytes: usize,
 ) -> Result<(Vec<u8>, Option<u64>)> {
-    let file = File::open(path).with_context(open_context(path))?;
-    let mut archive = ZipArchive::new(file)
+    let (reader, _) = native::open_archive_input_reader(path)?;
+    let mut archive = ZipArchive::new(reader)
         .with_context(|| format!("Failed to read ZIP archive {}", path.display()))?;
     let target = normalize_archive_rel_path(entry_path);
 
     for index in 0..archive.len() {
         let mut entry =
-            super::open_zip_entry_by_index(&mut archive, index, password, path, "preview")?;
+            super::open_zip_entry_by_index_seek(&mut archive, index, password, path, "preview")?;
         let decoded_name = decode_zip_filename(entry.name_raw(), encoding);
         let safe_path = sanitize_relative_path(Path::new(&decoded_name));
         if normalize_archive_rel_path(&safe_path) == target {
@@ -260,7 +262,8 @@ fn preview_7z(
     max_bytes: usize,
 ) -> Result<(Vec<u8>, Option<u64>)> {
     let sz_password = super::sevenz_password_from_option(password);
-    let mut archive = SevenZReader::open(path, sz_password)
+    let (reader, _) = native::open_archive_input_reader(path)?;
+    let mut archive = SevenZReader::new(reader, sz_password)
         .map_err(|error| super::map_sevenz_password_error(path, error, "read"))?;
     let target = normalize_archive_rel_path(entry_path);
     let mut found: Option<(Vec<u8>, Option<u64>)> = None;
@@ -421,13 +424,10 @@ fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-// Re-export Entry type check if unused warning arises
-#[allow(dead_code)]
-fn _keep_archive_entry_import(_e: &ArchiveEntry) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::io::Write;
     use tempfile::tempdir;
     use zip::CompressionMethod;

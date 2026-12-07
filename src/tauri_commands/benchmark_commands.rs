@@ -4,7 +4,7 @@ use std::thread;
 
 use tauri::{AppHandle, Emitter};
 
-use crate::benchmark::{self, BenchmarkEntry};
+use crate::benchmark::{self, BenchmarkConfig, BenchmarkEntry};
 
 use super::{register_task, unregister_task};
 
@@ -48,12 +48,26 @@ pub async fn run_benchmark(output_dir: Option<PathBuf>) -> Result<Vec<BenchmarkE
 }
 
 #[tauri::command]
-pub fn start_benchmark(app: AppHandle, output_dir: Option<PathBuf>, task_id: u64) {
+pub fn start_benchmark(
+    app: AppHandle,
+    output_dir: Option<PathBuf>,
+    task_id: u64,
+    thread_count: Option<u32>,
+    payload_mb: Option<usize>,
+) {
     let cancel_flag = register_task(task_id);
+    let mut config = BenchmarkConfig::default();
+    if let Some(t) = thread_count.filter(|&v| v > 0) {
+        config.thread_count = t;
+    }
+    if let Some(mb) = payload_mb.filter(|&v| v > 0) {
+        config.payload_bytes = mb.clamp(1, 64) * 1024 * 1024;
+    }
 
     thread::spawn(move || {
-        let result = benchmark::run_benchmark_with_progress(
+        let result = benchmark::run_benchmark_with_config(
             output_dir.as_deref(),
+            config,
             &mut |completed, total, entry| {
                 if !cancel_flag.load(Ordering::SeqCst) {
                     let _ = app.emit(

@@ -1,20 +1,25 @@
-use std::fs::File;
-use std::io::Read;
+use std::cell::RefCell;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
-use bzip2::read::BzDecoder;
-use flate2::read::GzDecoder;
+use bzip2::read::MultiBzDecoder;
+use flate2::read::MultiGzDecoder;
+use libdeflater::Decompressor as WholeBufferDeflateDecompressor;
 use lz4_flex::frame::FrameDecoder as Lz4FrameDecoder;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sevenz_rust2::{ArchiveReader as SevenZReader, Password as SevenZPassword};
 use tar::Archive as TarArchive;
 use xz2::read::XzDecoder;
-use zip::ZipArchive;
+use zip::{CompressionMethod, ZipArchive};
 use zstd::stream::Decoder as ZstdDecoder;
 
-use super::{ArchiveFormat, native::open_archive, rar::RarBackend};
+use super::native::{ARCHIVE_IO_BUF_BYTES, ArchiveInputReader, open_archive_input_reader};
+use super::{ArchiveFormat, rar::RarBackend, try_mmap_file};
+
+const ZIP_TEST_SIMD_MAX_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TestReport {
@@ -36,46 +41,59 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
         ArchiveFormat::Rar => test_rar(path, &format, started),
         ArchiveFormat::SevenZip => test_7z(path, password, &format, started),
         ArchiveFormat::Zip => test_zip(path, password, &format, started),
-        ArchiveFormat::Tar => test_tar(path, &format, started, || open_archive(path)),
+        ArchiveFormat::Tar => test_tar(path, &format, started, || {
+            open_archive_input_reader(path).map(|(r, _)| r)
+        }),
         ArchiveFormat::TarGz => {
-            let reader = GzDecoder::new(open_archive(path)?);
+            let reader = MultiGzDecoder::new(open_archive_input_reader(path)?.0);
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::TarBz2 => {
-            let reader = BzDecoder::new(open_archive(path)?);
+            let reader = MultiBzDecoder::new(open_archive_input_reader(path)?.0);
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::TarXz => {
-            let reader = XzDecoder::new(open_archive(path)?);
+            let reader = XzDecoder::new(open_archive_input_reader(path)?.0);
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::TarZst => {
-            let reader = ZstdDecoder::new(open_archive(path)?)?;
+            let reader = ZstdDecoder::new(open_archive_input_reader(path)?.0)?;
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::TarLz4 => {
-            let reader = Lz4FrameDecoder::new(open_archive(path)?);
+            let reader = Lz4FrameDecoder::new(open_archive_input_reader(path)?.0);
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::Gz => test_stream(path, &format, started, || {
-            Ok(GzDecoder::new(open_archive(path)?))
+            Ok(MultiGzDecoder::new(open_archive_input_reader(path)?.0))
         }),
         ArchiveFormat::Bz2 => test_stream(path, &format, started, || {
-            Ok(BzDecoder::new(open_archive(path)?))
+            Ok(MultiBzDecoder::new(open_archive_input_reader(path)?.0))
         }),
         ArchiveFormat::Xz => test_stream(path, &format, started, || {
-            Ok(XzDecoder::new(open_archive(path)?))
+            Ok(XzDecoder::new(open_archive_input_reader(path)?.0))
         }),
         ArchiveFormat::Zst => test_stream(path, &format, started, || {
-            ZstdDecoder::new(open_archive(path)?).map_err(Into::into)
+            ZstdDecoder::new(open_archive_input_reader(path)?.0).map_err(Into::into)
         }),
         ArchiveFormat::Lz4 => test_stream(path, &format, started, || {
-            Ok(Lz4FrameDecoder::new(open_archive(path)?))
+            Ok(Lz4FrameDecoder::new(open_archive_input_reader(path)?.0))
         }),
         ArchiveFormat::Wim | ArchiveFormat::Iso => {
             bail!("Integrity testing is not supported for WIM/ISO archives")
         }
     }
+}
+
+struct PreparedZipTestEntry {
+    index: usize,
+    name: String,
+    encrypted: bool,
+    method: CompressionMethod,
+    data_start: u64,
+    compressed_size: u64,
+    uncompressed_size: u64,
+    crc32: u32,
 }
 
 fn test_zip(
@@ -84,11 +102,30 @@ fn test_zip(
     format: &ArchiveFormat,
     started: Instant,
 ) -> Result<TestReport> {
-    let file = File::open(path).with_context(|| format!("Failed to open {}", path.display()))?;
-    let mut archive = ZipArchive::new(file)
+    let (input_reader, _) = open_archive_input_reader(path)?;
+    if let ArchiveInputReader::Single(buf_reader) = input_reader {
+        let file = buf_reader.into_inner();
+        if let Some(mmap) = try_mmap_file(&file) {
+            return test_zip_parallel_mmap(&mmap[..], path, password, format, started);
+        }
+        let reopened = std::io::BufReader::with_capacity(ARCHIVE_IO_BUF_BYTES, file);
+        return test_zip_serial_reader(reopened, path, password, format, started);
+    }
+
+    test_zip_serial_reader(input_reader, path, password, format, started)
+}
+
+fn test_zip_serial_reader<R: Read + std::io::Seek>(
+    reader: R,
+    path: &Path,
+    password: Option<&str>,
+    format: &ArchiveFormat,
+    started: Instant,
+) -> Result<TestReport> {
+    let mut archive = ZipArchive::new(reader)
         .with_context(|| format!("Failed to read ZIP archive {}", path.display()))?;
     let mut report = TestReport::new_empty(path, *format, started);
-    let mut buffer = [0u8; 65536];
+    let mut buffer = vec![0u8; ARCHIVE_IO_BUF_BYTES];
 
     for index in 0..archive.len() {
         let password_ref = password.filter(|v| !v.is_empty());
@@ -107,15 +144,138 @@ fn test_zip(
             Ok(bytes) => report.bytes_read += bytes,
             Err(e) => {
                 report.entries_failed += 1;
-                report
-                    .errors
-                    .push(format!("{}: {e:#}", entry.name().to_string()));
+                report.errors.push(format!("{}: {e:#}", entry.name()));
             }
         }
     }
 
     report.elapsed = started.elapsed();
     Ok(report)
+}
+
+fn test_zip_parallel_mmap(
+    mmap: &[u8],
+    path: &Path,
+    password: Option<&str>,
+    format: &ArchiveFormat,
+    started: Instant,
+) -> Result<TestReport> {
+    let mut archive = ZipArchive::new(Cursor::new(mmap))
+        .with_context(|| format!("Failed to read ZIP archive {}", path.display()))?;
+    let mut entries = Vec::with_capacity(archive.len());
+    let password_ref = password.filter(|v| !v.is_empty());
+
+    for index in 0..archive.len() {
+        let raw = archive
+            .by_index_raw(index)
+            .map_err(|e| anyhow!("Failed to open entry {}: {e}", index))?;
+        if raw.is_dir() {
+            continue;
+        }
+        entries.push(PreparedZipTestEntry {
+            index,
+            name: raw.name().to_string(),
+            encrypted: raw.encrypted(),
+            method: raw.compression(),
+            data_start: raw.data_start(),
+            compressed_size: raw.compressed_size(),
+            uncompressed_size: raw.size(),
+            crc32: raw.crc32(),
+        });
+    }
+
+    let outcomes: Vec<std::result::Result<u64, String>> = entries
+        .into_par_iter()
+        .map(|entry| test_single_mmap_zip_entry(mmap, &entry, password_ref))
+        .collect();
+
+    let mut report = TestReport::new_empty(path, *format, started);
+    for outcome in outcomes {
+        report.entries_tested += 1;
+        match outcome {
+            Ok(bytes) => report.bytes_read += bytes,
+            Err(err) => {
+                report.entries_failed += 1;
+                report.errors.push(err);
+            }
+        }
+    }
+
+    report.elapsed = started.elapsed();
+    Ok(report)
+}
+
+fn test_single_mmap_zip_entry(
+    mmap: &[u8],
+    entry: &PreparedZipTestEntry,
+    password: Option<&str>,
+) -> std::result::Result<u64, String> {
+    thread_local! {
+        static TEST_DECOMP: RefCell<(WholeBufferDeflateDecompressor, Vec<u8>, Vec<u8>)> =
+            RefCell::new((
+                WholeBufferDeflateDecompressor::new(),
+                Vec::new(),
+                vec![0u8; ARCHIVE_IO_BUF_BYTES],
+            ));
+    }
+
+    if !entry.encrypted
+        && matches!(
+            entry.method,
+            CompressionMethod::Stored | CompressionMethod::Deflated
+        )
+        && entry.uncompressed_size <= ZIP_TEST_SIMD_MAX_ENTRY_BYTES
+    {
+        let start = entry.data_start as usize;
+        let end = start
+            .checked_add(entry.compressed_size as usize)
+            .ok_or_else(|| format!("{}: entry offset overflow", entry.name))?;
+        let slice = mmap
+            .get(start..end)
+            .ok_or_else(|| format!("{}: ZIP data extends beyond archive EOF", entry.name))?;
+
+        if entry.method == CompressionMethod::Stored {
+            if slice.len() as u64 != entry.uncompressed_size {
+                return Err(format!("{}: stored entry size mismatch", entry.name));
+            }
+            if crc32fast::hash(slice) != entry.crc32 {
+                return Err(format!("{}: CRC32 checksum mismatch", entry.name));
+            }
+            return Ok(entry.uncompressed_size);
+        }
+
+        let target_len = entry.uncompressed_size as usize;
+        return TEST_DECOMP.with(|cell| {
+            let (decompressor, out_buf, _) = &mut *cell.borrow_mut();
+            let required = target_len.max(1);
+            if out_buf.len() < required {
+                out_buf.resize(required, 0);
+            }
+            let written = decompressor
+                .deflate_decompress(slice, &mut out_buf[..required])
+                .map_err(|e| format!("{}: deflate error ({e:?})", entry.name))?;
+            if written != target_len {
+                return Err(format!("{}: decompressed size mismatch", entry.name));
+            }
+            if crc32fast::hash(&out_buf[..written]) != entry.crc32 {
+                return Err(format!("{}: CRC32 checksum mismatch", entry.name));
+            }
+            Ok(written as u64)
+        });
+    }
+
+    let mut local_archive = ZipArchive::new(Cursor::new(mmap))
+        .map_err(|e| format!("{}: failed to read ZIP archive: {e}", entry.name))?;
+    let mut file = match password {
+        Some(pw) => local_archive.by_index_decrypt(entry.index, pw.as_bytes()),
+        None => local_archive.by_index(entry.index),
+    }
+    .map_err(|e| format!("{}: {e}", entry.name))?;
+
+    TEST_DECOMP.with(|cell| {
+        let (_, _, io_buf) = &mut *cell.borrow_mut();
+        read_all(&mut file, io_buf).map_err(|e| format!("{}: {e:#}", entry.name))
+    })
 }
 
 fn test_7z(
@@ -129,10 +289,11 @@ fn test_7z(
         .map(SevenZPassword::new)
         .unwrap_or_else(SevenZPassword::empty);
 
-    let mut archive = SevenZReader::open(path, sevenz_password)
+    let (input_reader, _) = open_archive_input_reader(path)?;
+    let mut archive = SevenZReader::new(input_reader, sevenz_password)
         .map_err(|e| anyhow!("Failed to open 7z archive {}: {e}", path.display()))?;
     let mut report = TestReport::new_empty(path, *format, started);
-    let mut buffer = [0u8; 65536];
+    let mut buffer = vec![0u8; ARCHIVE_IO_BUF_BYTES];
 
     archive
         .for_each_entries(|entry, reader| {
@@ -144,9 +305,7 @@ fn test_7z(
                 Ok(bytes) => report.bytes_read += bytes,
                 Err(e) => {
                     report.entries_failed += 1;
-                    report
-                        .errors
-                        .push(format!("{}: {e:#}", entry.name().to_string()));
+                    report.errors.push(format!("{}: {e:#}", entry.name()));
                 }
             }
             Ok(true)
@@ -166,7 +325,7 @@ fn test_tar<R: Read>(
     let reader = reader_fn()?;
     let mut archive = TarArchive::new(reader);
     let mut report = TestReport::new_empty(path, *format, started);
-    let mut buffer = [0u8; 65536];
+    let mut buffer = vec![0u8; ARCHIVE_IO_BUF_BYTES];
 
     for entry_result in archive.entries()? {
         let mut entry = entry_result.map_err(|e| anyhow!("Tar entry error: {e}"))?;
@@ -196,7 +355,7 @@ fn test_stream<R: Read>(
 ) -> Result<TestReport> {
     let mut reader = reader_fn()?;
     let mut report = TestReport::new_empty(path, *format, started);
-    let mut buffer = [0u8; 65536];
+    let mut buffer = vec![0u8; ARCHIVE_IO_BUF_BYTES];
 
     report.entries_tested = 1;
     match read_all(&mut reader, &mut buffer) {

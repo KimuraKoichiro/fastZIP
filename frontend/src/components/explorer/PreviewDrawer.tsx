@@ -43,7 +43,7 @@ export default function PreviewDrawer({
         <div className="flex items-center gap-2 min-w-0">
           <FileIcon name={basename(targetPath)} isDir={false} size={17} />
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-ink-primary truncate" title={targetPath}>
+            <div className="text-xs font-display font-semibold text-ink-primary truncate" title={targetPath}>
               {basename(targetPath)}
             </div>
             <div className="text-[11px] text-ink-muted truncate font-mono">

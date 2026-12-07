@@ -196,3 +196,18 @@ Minimize	最小化
 Maximize	最大化
 Restore	还原
 Close	关闭
+Engine Telemetry	引擎遥测
+Native Parallel Engine	原生并行压缩引擎
+Worker Threads	工作线程
+Logical Cores	逻辑核心
+ZIP Pipeline	ZIP 流水线
+Split Volumes	分卷读取
+Zero-Copy Split	零拷贝直读分卷
+Security & Hash	安全扫描与校验
+Open a ZIP, 7Z, TAR, ISO, or RAR archive to see history here.	打开 ZIP、7Z、TAR、ISO 或 RAR 压缩包后将在此显示历史记录。
+All Cores	全核心
+Single Core (1T)	单核心 (1T)
+Payload Size	测试载荷
+Speed Lab	速度实验室
+Hardware Matrix	硬件与编解码矩阵
+Auto (All Cores)	自动（全核心）

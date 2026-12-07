@@ -55,11 +55,11 @@ export default function HashModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg bg-surface border border-line-strong rounded-xl shadow-modal p-5"
+        className="w-full max-w-lg bg-surface border border-line-strong rounded-lg shadow-modal p-5 panel-machined"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3 mb-4">

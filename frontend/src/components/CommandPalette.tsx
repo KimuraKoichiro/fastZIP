@@ -232,11 +232,11 @@ export default function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-start justify-center pt-[14vh] px-4"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-start justify-center pt-[14vh] px-4"
       onClick={() => setOpen(false)}
     >
       <div
-        className="w-full max-w-lg bg-surface border border-line-strong rounded-xl shadow-modal overflow-hidden"
+        className="w-full max-w-lg bg-surface border border-line-strong rounded-lg shadow-modal overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
@@ -250,7 +250,7 @@ export default function CommandPalette() {
             placeholder={t("Search commands or recent archives...")}
             className="flex-1 bg-transparent text-sm text-ink-primary placeholder:text-ink-muted focus:outline-none"
           />
-          <kbd className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-elevated border border-line-subtle text-ink-muted">
+          <kbd className="font-mono text-[10px] px-1.5 py-0.5 rounded-sm bg-elevated border border-line-subtle text-ink-muted">
             ESC
           </kbd>
         </div>

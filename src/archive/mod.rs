@@ -1,9 +1,11 @@
 mod iso;
 mod native;
+mod parallel_stream;
 pub mod preview;
 mod rar;
 pub mod service;
 mod sfx;
+mod split_reader;
 pub mod test;
 mod wim;
 
@@ -12,15 +14,19 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
+use lz4_flex::frame::{
+    BlockMode as Lz4BlockMode, BlockSize as Lz4BlockSize, FrameInfo as Lz4FrameInfo,
+};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::encoding::{FilenameEncoding, decode_zip_filename};
@@ -34,14 +40,17 @@ use flate2::Status as FlateStatus;
 use flate2::write::GzEncoder;
 use libdeflater::CompressionLvl as WholeBufferDeflateLevel;
 use libdeflater::Compressor as WholeBufferDeflateCompressor;
+use libdeflater::Decompressor as WholeBufferDeflateDecompressor;
+use native::{ArchiveInputReader, open_archive_input_reader};
+use parallel_stream::{ParallelBzip2Writer, ParallelGzipWriter};
 use sevenz_rust2::encoder_options::{
     AesEncoderOptions as SevenZAesEncoderOptions, Lzma2Options as SevenZLzma2Options,
 };
 use sevenz_rust2::{
     Archive as SevenZArchive, ArchiveEntry as SevenZArchiveEntry, ArchiveReader as SevenZReader,
-    ArchiveWriter as SevenZWriter, EncoderConfiguration as SevenZEncoderConfiguration,
-    EncoderMethod as SevenZEncoderMethod, Password as SevenZPassword,
-    SourceReader as SevenZSourceReader,
+    ArchiveWriter as SevenZWriter, BlockDecoder as SevenZBlockDecoder,
+    EncoderConfiguration as SevenZEncoderConfiguration, EncoderMethod as SevenZEncoderMethod,
+    Password as SevenZPassword, SourceReader as SevenZSourceReader,
 };
 use tar::Archive as TarArchive;
 use tar::{Builder as TarBuilder, Header as TarHeader, HeaderMode as TarHeaderMode};
@@ -57,6 +66,15 @@ use zstd::stream::Encoder as ZstdEncoder;
 pub use preview::{EntryPreview, PreviewKind};
 pub use service::{ArchiveInspection, ArchiveService, BackendStatus};
 pub use test::TestReport;
+
+pub(crate) fn try_mmap_file(file: &File) -> Option<memmap2::Mmap> {
+    let len = file.metadata().ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    // SAFETY: Caller holds the opened read-only handle and restricts slices to this scope.
+    unsafe { memmap2::Mmap::map(file).ok() }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -451,7 +469,16 @@ impl CompressionFormat {
     pub fn supports_thread_count(self) -> bool {
         matches!(
             self,
-            Self::SevenZip | Self::Zip | Self::TarXz | Self::Xz | Self::Zst | Self::TarZst
+            Self::SevenZip
+                | Self::Zip
+                | Self::TarGz
+                | Self::Gz
+                | Self::TarBz2
+                | Self::Bz2
+                | Self::TarXz
+                | Self::Xz
+                | Self::Zst
+                | Self::TarZst
         )
     }
 
@@ -1004,6 +1031,7 @@ where
 {
     let mut archive = TarArchive::new(reader);
     let mut report = ExtractionReport::new(options.output_dir.clone());
+    let mut known_dirs: HashSet<PathBuf> = HashSet::new();
 
     for entry in archive
         .entries()
@@ -1023,11 +1051,16 @@ where
         let destination = resolve_output_path(&safe_path, options, plan)?;
         let is_dir = entry.header().entry_type().is_dir();
         if is_dir {
-            create_directory(&destination, &mut report)?;
+            ensure_directory_cached(&destination, &mut report, &mut known_dirs)?;
             continue;
         }
 
-        if !prepare_output_file(&destination, options.overwrite_mode, &mut report)? {
+        if !prepare_output_file_cached(
+            &destination,
+            options.overwrite_mode,
+            &mut report,
+            &mut known_dirs,
+        )? {
             continue;
         }
 
@@ -1091,8 +1124,11 @@ fn map_zip_password_error(
     }
 }
 
-fn open_zip_entry_by_index<'a>(
-    archive: &'a mut ZipArchive<File>,
+const ZIP_EXTRACT_SIMD_MAX_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
+const ZIP_EXTRACT_PAR_MIN_TOTAL_BYTES: u64 = 256 * 1024;
+
+pub(crate) fn open_zip_entry_by_index_seek<'a, R: Read + Seek>(
+    archive: &'a mut ZipArchive<R>,
     file_number: usize,
     password: Option<&str>,
     path: &Path,
@@ -1112,13 +1148,43 @@ pub(crate) fn list_zip(
     password: Option<&str>,
     encoding: FilenameEncoding,
 ) -> Result<Vec<ArchiveEntry>> {
-    let file = File::open(path).with_context(open_context(path))?;
-    let mut archive = ZipArchive::new(file)
-        .with_context(|| format!("Failed to read ZIP archive {}", path.display()))?;
-    let mut entries = Vec::with_capacity(archive.len());
+    let (input_reader, _) = open_archive_input_reader(path)?;
+    if let ArchiveInputReader::Single(buf_reader) = input_reader {
+        let file = buf_reader.into_inner();
+        if let Some(mmap) = try_mmap_file(&file) {
+            return list_zip_from_reader(Cursor::new(&mmap[..]), path, password, encoding);
+        }
+        return list_zip_from_reader(
+            BufReader::with_capacity(native::ARCHIVE_IO_BUF_BYTES, file),
+            path,
+            password,
+            encoding,
+        );
+    }
 
-    for index in 0..archive.len() {
-        let entry = open_zip_entry_by_index(&mut archive, index, password, path, "inspect")?;
+    list_zip_from_reader(input_reader, path, password, encoding)
+}
+
+fn list_zip_from_reader<R: Read + Seek>(
+    reader: R,
+    path: &Path,
+    password: Option<&str>,
+    encoding: FilenameEncoding,
+) -> Result<Vec<ArchiveEntry>> {
+    let mut archive = ZipArchive::new(reader)
+        .with_context(|| format!("Failed to read ZIP archive {}", path.display()))?;
+    let total_entries = archive.len();
+    let mut entries = Vec::with_capacity(total_entries);
+    let mut first_encrypted_index: Option<usize> = None;
+
+    for index in 0..total_entries {
+        let entry = archive
+            .by_index_raw(index)
+            .map_err(|error| map_zip_password_error(path, error, "inspect"))?;
+        if entry.encrypted() && first_encrypted_index.is_none() {
+            first_encrypted_index = Some(index);
+        }
+
         let decoded_name = decode_zip_filename(entry.name_raw(), encoding);
         if contains_unsafe_components(Path::new(&decoded_name)) {
             continue;
@@ -1136,7 +1202,24 @@ pub(crate) fn list_zip(
         });
     }
 
+    if let Some(enc_idx) = first_encrypted_index {
+        let _ = open_zip_entry_by_index_seek(&mut archive, enc_idx, password, path, "inspect")?;
+    }
+
     Ok(entries)
+}
+
+#[derive(Debug, Clone)]
+struct PreparedZipExtractEntry {
+    index: usize,
+    destination: PathBuf,
+    encrypted: bool,
+    method: CompressionMethod,
+    data_start: u64,
+    compressed_size: u64,
+    uncompressed_size: u64,
+    crc32: u32,
+    atomic_replace: bool,
 }
 
 pub(crate) fn extract_zip<F>(
@@ -1149,15 +1232,53 @@ pub(crate) fn extract_zip<F>(
 where
     F: FnMut(u64),
 {
-    let file = File::open(path).with_context(open_context(path))?;
-    let mut archive = ZipArchive::new(file)
+    let (input_reader, _) = open_archive_input_reader(path)?;
+    if let ArchiveInputReader::Single(buf_reader) = input_reader {
+        let file = buf_reader.into_inner();
+        if let Some(mmap) = try_mmap_file(&file) {
+            return extract_zip_parallel_mmap(
+                &mmap[..],
+                path,
+                options,
+                plan,
+                progress,
+                should_cancel,
+            );
+        }
+        return extract_zip_from_reader(
+            BufReader::with_capacity(native::ARCHIVE_IO_BUF_BYTES, file),
+            path,
+            options,
+            plan,
+            progress,
+            should_cancel,
+        );
+    }
+
+    extract_zip_from_reader(input_reader, path, options, plan, progress, should_cancel)
+}
+
+fn extract_zip_from_reader<R, F>(
+    reader: R,
+    path: &Path,
+    options: &ExtractOptions,
+    plan: &ExtractPathPlan,
+    progress: &mut F,
+    should_cancel: &mut impl FnMut() -> bool,
+) -> Result<ExtractionReport>
+where
+    R: Read + Seek,
+    F: FnMut(u64),
+{
+    let mut archive = ZipArchive::new(reader)
         .with_context(|| format!("Failed to read ZIP archive {}", path.display()))?;
     let mut report = ExtractionReport::new(options.output_dir.clone());
+    let mut known_dirs: HashSet<PathBuf> = HashSet::new();
 
     for index in 0..archive.len() {
         ensure_not_canceled(should_cancel)?;
         let mut entry =
-            open_zip_entry_by_index(&mut archive, index, options.password(), path, "extract")?;
+            open_zip_entry_by_index_seek(&mut archive, index, options.password(), path, "extract")?;
         let decoded_name = decode_zip_filename(entry.name_raw(), options.filename_encoding);
         if contains_unsafe_components(Path::new(&decoded_name)) {
             continue;
@@ -1173,11 +1294,16 @@ where
 
         let destination = resolve_output_path(&safe_path, options, plan)?;
         if entry.is_dir() {
-            create_directory(&destination, &mut report)?;
+            ensure_directory_cached(&destination, &mut report, &mut known_dirs)?;
             continue;
         }
 
-        if !prepare_output_file(&destination, options.overwrite_mode, &mut report)? {
+        if !prepare_output_file_cached(
+            &destination,
+            options.overwrite_mode,
+            &mut report,
+            &mut known_dirs,
+        )? {
             continue;
         }
 
@@ -1192,6 +1318,393 @@ where
     }
 
     Ok(report)
+}
+
+fn extract_zip_parallel_mmap<F>(
+    mmap: &[u8],
+    path: &Path,
+    options: &ExtractOptions,
+    plan: &ExtractPathPlan,
+    progress: &mut F,
+    should_cancel: &mut impl FnMut() -> bool,
+) -> Result<ExtractionReport>
+where
+    F: FnMut(u64),
+{
+    let mut archive = ZipArchive::new(Cursor::new(mmap))
+        .with_context(|| format!("Failed to read ZIP archive {}", path.display()))?;
+    let total_entries = archive.len();
+    let mut report = ExtractionReport::new(options.output_dir.clone());
+    let mut known_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut candidate_files: Vec<PreparedZipExtractEntry> = Vec::with_capacity(total_entries);
+    let mut first_encrypted_index: Option<usize> = None;
+
+    for index in 0..total_entries {
+        ensure_not_canceled(should_cancel)?;
+        let raw = archive
+            .by_index_raw(index)
+            .map_err(|error| map_zip_password_error(path, error, "extract"))?;
+        if raw.encrypted() && first_encrypted_index.is_none() {
+            first_encrypted_index = Some(index);
+        }
+
+        let decoded_name = decode_zip_filename(raw.name_raw(), options.filename_encoding);
+        if contains_unsafe_components(Path::new(&decoded_name)) {
+            continue;
+        }
+        let safe_path = sanitize_relative_path(Path::new(&decoded_name));
+        if safe_path.as_os_str().is_empty() {
+            continue;
+        }
+        if plan.should_skip(&safe_path) {
+            continue;
+        }
+
+        let destination = resolve_output_path(&safe_path, options, plan)?;
+        if raw.is_dir() {
+            ensure_directory_cached(&destination, &mut report, &mut known_dirs)?;
+            continue;
+        }
+
+        if let Some(parent) = destination.parent() {
+            ensure_directory_cached(parent, &mut report, &mut known_dirs)?;
+        }
+
+        let atomic_replace = if destination.exists() {
+            match options.overwrite_mode {
+                OverwriteMode::Overwrite => {
+                    if destination.is_dir() {
+                        bail!(
+                            "Cannot overwrite directory with file: {}",
+                            destination.display()
+                        );
+                    }
+                    true
+                }
+                OverwriteMode::Skip => continue,
+                OverwriteMode::Error => bail!(
+                    "Refusing to overwrite existing file {}",
+                    destination.display()
+                ),
+            }
+        } else {
+            false
+        };
+
+        candidate_files.push(PreparedZipExtractEntry {
+            index,
+            destination,
+            encrypted: raw.encrypted(),
+            method: raw.compression(),
+            data_start: raw.data_start(),
+            compressed_size: raw.compressed_size(),
+            uncompressed_size: raw.size(),
+            crc32: raw.crc32(),
+            atomic_replace,
+        });
+    }
+
+    if let Some(enc_idx) = first_encrypted_index {
+        let _ = open_zip_entry_by_index_seek(
+            &mut archive,
+            enc_idx,
+            options.password(),
+            path,
+            "extract",
+        )?;
+    }
+
+    if candidate_files.is_empty() {
+        return Ok(report);
+    }
+
+    // Deduplicate colliding output paths so parallel workers never race on the same path.
+    let mut chosen_pos_by_dest: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    let mut prepared_files: Vec<PreparedZipExtractEntry> =
+        Vec::with_capacity(candidate_files.len());
+    for item in candidate_files {
+        let dest = item.destination.clone();
+        if let Some(&prev_idx) = chosen_pos_by_dest.get(&dest) {
+            match options.overwrite_mode {
+                OverwriteMode::Overwrite => {
+                    prepared_files[prev_idx] = item;
+                }
+                OverwriteMode::Skip => {}
+                OverwriteMode::Error => {
+                    bail!(
+                        "Duplicate destination file path in archive: {}",
+                        dest.display()
+                    );
+                }
+            }
+        } else {
+            let pos = prepared_files.len();
+            chosen_pos_by_dest.insert(dest, pos);
+            prepared_files.push(item);
+        }
+    }
+
+    let total_uncompressed: u64 = prepared_files.iter().map(|f| f.uncompressed_size).sum();
+    let use_parallel =
+        prepared_files.len() > 1 && total_uncompressed >= ZIP_EXTRACT_PAR_MIN_TOTAL_BYTES;
+
+    let progress_acc = AtomicU64::new(0);
+    let cancel_flag = AtomicBool::new(false);
+
+    if use_parallel {
+        let finished_flag = AtomicBool::new(false);
+        let worker_result: Result<()> = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| -> Result<()> {
+                let res = prepared_files.par_iter().try_for_each(|entry| {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        bail!("Operation canceled");
+                    }
+                    extract_single_mmap_zip_entry(
+                        mmap,
+                        path,
+                        entry,
+                        options,
+                        &mut |delta| {
+                            progress_acc.fetch_add(delta, Ordering::Relaxed);
+                        },
+                        &mut || cancel_flag.load(Ordering::Relaxed),
+                    )?;
+                    Ok(())
+                });
+                finished_flag.store(true, Ordering::Release);
+                res
+            });
+
+            while !finished_flag.load(Ordering::Acquire) {
+                if should_cancel() {
+                    cancel_flag.store(true, Ordering::Relaxed);
+                }
+                let delta = progress_acc.swap(0, Ordering::Relaxed);
+                if delta > 0 {
+                    progress(delta);
+                }
+                thread::sleep(Duration::from_millis(16));
+            }
+
+            let delta = progress_acc.swap(0, Ordering::Relaxed);
+            if delta > 0 {
+                progress(delta);
+            }
+            handle
+                .join()
+                .map_err(|_| anyhow!("Parallel ZIP extraction worker panicked"))?
+        });
+        worker_result?;
+    } else {
+        for entry in &prepared_files {
+            if should_cancel() {
+                cancel_flag.store(true, Ordering::Relaxed);
+                bail!("Operation canceled");
+            }
+            extract_single_mmap_zip_entry(
+                mmap,
+                path,
+                entry,
+                options,
+                &mut *progress,
+                &mut *should_cancel,
+            )?;
+        }
+    }
+
+    report.files_written += prepared_files.len();
+    Ok(report)
+}
+
+fn extract_single_mmap_zip_entry<F, C>(
+    mmap: &[u8],
+    archive_path: &Path,
+    entry: &PreparedZipExtractEntry,
+    options: &ExtractOptions,
+    progress: &mut F,
+    should_cancel: &mut C,
+) -> Result<()>
+where
+    F: FnMut(u64),
+    C: FnMut() -> bool,
+{
+    if should_cancel() {
+        bail!("Operation canceled");
+    }
+
+    thread_local! {
+        static EXTRACT_ZIP_TLS: RefCell<(WholeBufferDeflateDecompressor, Vec<u8>, Vec<u8>)> =
+            RefCell::new((
+                WholeBufferDeflateDecompressor::new(),
+                Vec::new(),
+                vec![0u8; native::ARCHIVE_IO_BUF_BYTES],
+            ));
+    }
+
+    if !entry.encrypted
+        && matches!(
+            entry.method,
+            CompressionMethod::Stored | CompressionMethod::Deflated
+        )
+        && entry.uncompressed_size <= ZIP_EXTRACT_SIMD_MAX_ENTRY_BYTES
+    {
+        let start = entry.data_start as usize;
+        let end = start
+            .checked_add(entry.compressed_size as usize)
+            .ok_or_else(|| anyhow!("ZIP entry offset overflow"))?;
+        let slice = mmap
+            .get(start..end)
+            .ok_or_else(|| anyhow!("ZIP entry data extends beyond archive EOF"))?;
+
+        if entry.method == CompressionMethod::Stored {
+            if slice.len() as u64 != entry.uncompressed_size {
+                bail!(
+                    "ZIP stored entry size mismatch for {}",
+                    entry.destination.display()
+                );
+            }
+            if crc32fast::hash(slice) != entry.crc32 {
+                bail!("ZIP CRC32 mismatch for {}", entry.destination.display());
+            }
+            let file_name = entry
+                .destination
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown");
+            amsi_scan_data(file_name, slice, options)?;
+            write_extracted_bytes_to_path(
+                &entry.destination,
+                slice,
+                entry.atomic_replace,
+                progress,
+                should_cancel,
+            )?;
+            return Ok(());
+        }
+
+        let target_len = entry.uncompressed_size as usize;
+        return EXTRACT_ZIP_TLS.with(|cell| {
+            let (decompressor, out_buf, _) = &mut *cell.borrow_mut();
+            let required = target_len.max(1);
+            if out_buf.len() < required {
+                out_buf.resize(required, 0);
+            }
+            let written = decompressor
+                .deflate_decompress(slice, &mut out_buf[..required])
+                .map_err(|e| {
+                    anyhow!(
+                        "Failed to deflate ZIP entry {}: {e:?}",
+                        entry.destination.display()
+                    )
+                })?;
+            if written != target_len {
+                bail!(
+                    "Decompressed size mismatch for {} (expected {target_len}, got {written})",
+                    entry.destination.display()
+                );
+            }
+            let data = &out_buf[..written];
+            if crc32fast::hash(data) != entry.crc32 {
+                bail!("ZIP CRC32 mismatch for {}", entry.destination.display());
+            }
+            let file_name = entry
+                .destination
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("unknown");
+            amsi_scan_data(file_name, data, options)?;
+            write_extracted_bytes_to_path(
+                &entry.destination,
+                data,
+                entry.atomic_replace,
+                progress,
+                should_cancel,
+            )?;
+            Ok(())
+        });
+    }
+
+    let mut local_archive = ZipArchive::new(Cursor::new(mmap))
+        .with_context(|| format!("Failed to read ZIP archive {}", archive_path.display()))?;
+    let mut reader = open_zip_entry_by_index_seek(
+        &mut local_archive,
+        entry.index,
+        options.password(),
+        archive_path,
+        "extract",
+    )?;
+    let mut report = ExtractionReport::new(options.output_dir.clone());
+    extract_stream_to_destination(
+        &mut reader,
+        &entry.destination,
+        &mut report,
+        progress,
+        should_cancel,
+        options.scan_files,
+    )?;
+    Ok(())
+}
+
+fn write_extracted_bytes_to_path<F, C>(
+    destination: &Path,
+    data: &[u8],
+    atomic_replace: bool,
+    progress: &mut F,
+    should_cancel: &mut C,
+) -> Result<()>
+where
+    F: FnMut(u64),
+    C: FnMut() -> bool,
+{
+    const WRITE_CHUNK_BYTES: usize = 64 * 1024;
+    if should_cancel() {
+        bail!("Operation canceled");
+    }
+
+    let target_path = if atomic_replace {
+        temporary_output_path(destination)?
+    } else {
+        destination.to_path_buf()
+    };
+
+    let write_res = (|| -> Result<()> {
+        let mut out = File::create(&target_path)
+            .with_context(|| format!("Failed to create {}", target_path.display()))?;
+        if !atomic_replace && data.len() <= WRITE_CHUNK_BYTES {
+            out.write_all(data)
+                .with_context(|| format!("Failed to write {}", target_path.display()))?;
+            if !data.is_empty() {
+                progress(data.len() as u64);
+            }
+            if should_cancel() {
+                bail!("Operation canceled");
+            }
+        } else {
+            for chunk in data.chunks(WRITE_CHUNK_BYTES) {
+                if should_cancel() {
+                    bail!("Operation canceled");
+                }
+                out.write_all(chunk)
+                    .with_context(|| format!("Failed to write {}", target_path.display()))?;
+                progress(chunk.len() as u64);
+            }
+            if should_cancel() {
+                bail!("Operation canceled");
+            }
+        }
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&target_path);
+        return write_res;
+    }
+
+    if atomic_replace {
+        commit_staged_output_file(&target_path, destination)?;
+    }
+
+    Ok(())
 }
 
 pub(crate) fn list_single_file(path: &Path, suffix: &str) -> Result<Vec<ArchiveEntry>> {
@@ -1244,8 +1757,9 @@ where
 }
 
 pub(crate) fn list_7z(path: &Path, password: Option<&str>) -> Result<Vec<ArchiveEntry>> {
-    let password = sevenz_password_from_option(password);
-    let archive = SevenZArchive::open_with_password(path, &password)
+    let sz_password = sevenz_password_from_option(password);
+    let (mut reader, _) = open_archive_input_reader(path)?;
+    let archive = SevenZArchive::read(&mut reader, &sz_password)
         .map_err(|error| map_sevenz_password_error(path, error, "read"))?;
     let mut entries = Vec::with_capacity(archive.files.len());
 
@@ -1282,11 +1796,187 @@ where
     F: FnMut(u64),
 {
     let password = sevenz_password_from_option(options.password());
-    let mut archive = SevenZReader::open(path, password)
+    let (input_reader, _) = open_archive_input_reader(path)?;
+    let is_single_file = matches!(input_reader, ArchiveInputReader::Single(_));
+    let mut archive_reader = SevenZReader::new(input_reader, password.clone())
         .map_err(|error| map_sevenz_password_error(path, error, "read"))?;
     let mut report = ExtractionReport::new(options.output_dir.clone());
+    let mut known_dirs: HashSet<PathBuf> = HashSet::new();
 
-    archive
+    if is_single_file && archive_reader.archive().blocks.len() > 1 {
+        let parsed = archive_reader.archive().clone();
+        drop(archive_reader);
+
+        // Pre-validate paths, create directories, and create empty non-stream files.
+        for file in &parsed.files {
+            if should_cancel() {
+                bail!("Operation canceled");
+            }
+            let raw_path = Path::new(file.name());
+            if contains_unsafe_components(raw_path) {
+                bail!("7Z archive contains an unsafe entry path: {}", file.name());
+            }
+            let safe_path = sanitize_relative_path(raw_path);
+            if safe_path.as_os_str().is_empty() || plan.should_skip(&safe_path) {
+                continue;
+            }
+            let destination = resolve_output_path(&safe_path, options, plan)?;
+            if file.is_directory() {
+                ensure_directory_cached(&destination, &mut report, &mut known_dirs)?;
+            } else if (!file.has_stream || file.size == 0)
+                && prepare_output_file_cached(
+                    &destination,
+                    options.overwrite_mode,
+                    &mut report,
+                    &mut known_dirs,
+                )?
+            {
+                let mut empty_reader: &[u8] = &[];
+                extract_stream_to_destination(
+                    &mut empty_reader,
+                    &destination,
+                    &mut report,
+                    progress,
+                    should_cancel,
+                    options.scan_files,
+                )?;
+            } else if let Some(parent) = destination.parent() {
+                ensure_directory_cached(parent, &mut report, &mut known_dirs)?;
+            }
+        }
+
+        let block_count = parsed.blocks.len();
+        let cpu_count = thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let threads_per_block = (cpu_count / block_count.max(1)).clamp(1, 8) as u32;
+        let files_written_acc = AtomicU64::new(report.files_written as u64);
+        let progress_acc = AtomicU64::new(0);
+        let cancel_flag = AtomicBool::new(false);
+        let finished_flag = AtomicBool::new(false);
+
+        let block_result: Result<()> = std::thread::scope(|scope| {
+            let handle = scope.spawn(|| -> Result<()> {
+                let res = (0..block_count)
+                    .into_par_iter()
+                    .try_for_each(|block_index| {
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            bail!("Operation canceled");
+                        }
+                        let mut source = native::open_archive_buffered(path)?;
+                        let decoder = SevenZBlockDecoder::new(
+                            threads_per_block,
+                            block_index,
+                            &parsed,
+                            &password,
+                            &mut source,
+                        );
+                        decoder
+                            .for_each_entries(&mut |entry, reader| {
+                                if cancel_flag.load(Ordering::Relaxed) {
+                                    return Err(io::Error::new(
+                                        io::ErrorKind::Interrupted,
+                                        "Operation canceled",
+                                    )
+                                    .into());
+                                }
+                                if entry.is_directory() || !entry.has_stream || entry.size == 0 {
+                                    return Ok(true);
+                                }
+                                let safe_path = sanitize_relative_path(Path::new(entry.name()));
+                                if safe_path.as_os_str().is_empty() || plan.should_skip(&safe_path)
+                                {
+                                    // Drain unread stream bytes so subsequent files in the solid block align cleanly.
+                                    io::copy(reader, &mut io::sink()).map_err(|e| {
+                                        io::Error::other(format!("7Z skip drain error: {e}"))
+                                    })?;
+                                    return Ok(true);
+                                }
+                                let destination = resolve_output_path(&safe_path, options, plan)
+                                    .map_err(|error| io::Error::other(error.to_string()))?;
+                                let can_write = if destination.exists() {
+                                    match options.overwrite_mode {
+                                        OverwriteMode::Overwrite => {
+                                            if destination.is_dir() {
+                                                return Err(io::Error::other(format!(
+                                                    "Cannot overwrite directory with file: {}",
+                                                    destination.display()
+                                                ))
+                                                .into());
+                                            }
+                                            true
+                                        }
+                                        OverwriteMode::Skip => false,
+                                        OverwriteMode::Error => {
+                                            return Err(io::Error::other(format!(
+                                                "Refusing to overwrite existing file {}",
+                                                destination.display()
+                                            ))
+                                            .into());
+                                        }
+                                    }
+                                } else {
+                                    true
+                                };
+                                if !can_write {
+                                    io::copy(reader, &mut io::sink()).map_err(|e| {
+                                        io::Error::other(format!("7Z skip drain error: {e}"))
+                                    })?;
+                                    return Ok(true);
+                                }
+
+                                let mut local_report =
+                                    ExtractionReport::new(options.output_dir.clone());
+                                let mut on_delta = |delta: u64| {
+                                    progress_acc.fetch_add(delta, Ordering::Relaxed);
+                                };
+                                let mut check_cancel = || cancel_flag.load(Ordering::Relaxed);
+                                extract_stream_to_destination(
+                                    reader,
+                                    &destination,
+                                    &mut local_report,
+                                    &mut on_delta,
+                                    &mut check_cancel,
+                                    options.scan_files,
+                                )
+                                .map_err(|error| io::Error::other(error.to_string()))?;
+                                files_written_acc.fetch_add(
+                                    local_report.files_written as u64,
+                                    Ordering::Relaxed,
+                                );
+                                Ok(true)
+                            })
+                            .map(|_| ())
+                            .map_err(|error| map_sevenz_password_error(path, error, "extract"))
+                    });
+                finished_flag.store(true, Ordering::Release);
+                res
+            });
+
+            while !finished_flag.load(Ordering::Acquire) {
+                if should_cancel() {
+                    cancel_flag.store(true, Ordering::Relaxed);
+                }
+                let delta = progress_acc.swap(0, Ordering::Relaxed);
+                if delta > 0 {
+                    progress(delta);
+                }
+                thread::sleep(Duration::from_millis(16));
+            }
+            let delta = progress_acc.swap(0, Ordering::Relaxed);
+            if delta > 0 {
+                progress(delta);
+            }
+            handle
+                .join()
+                .map_err(|_| anyhow!("Parallel 7Z extraction worker panicked"))?
+        });
+        block_result?;
+        report.files_written = files_written_acc.load(Ordering::Relaxed) as usize;
+        return Ok(report);
+    }
+
+    archive_reader
         .for_each_entries(|entry, reader| {
             if should_cancel() {
                 return Err(
@@ -1316,13 +2006,18 @@ where
                 .map_err(|error| io::Error::other(error.to_string()))?;
 
             if entry.is_directory() {
-                create_directory(&destination, &mut report)
+                ensure_directory_cached(&destination, &mut report, &mut known_dirs)
                     .map_err(|error| io::Error::other(error.to_string()))?;
                 return Ok(true);
             }
 
-            if !prepare_output_file(&destination, options.overwrite_mode, &mut report)
-                .map_err(|error| io::Error::other(error.to_string()))?
+            if !prepare_output_file_cached(
+                &destination,
+                options.overwrite_mode,
+                &mut report,
+                &mut known_dirs,
+            )
+            .map_err(|error| io::Error::other(error.to_string()))?
             {
                 return Ok(true);
             }
@@ -1366,7 +2061,7 @@ fn create_zstd_encoder<W: Write>(
     options: &CompressionOptions,
 ) -> Result<ZstdEncoder<'static, W>> {
     let level = options.level.zstd_level() as i32;
-    let thread_count = options.thread_count.max(1) as u32;
+    let thread_count = options.thread_count.max(1);
     let mut encoder =
         ZstdEncoder::new(writer, level).with_context(|| "Failed to initialize Zstd compression")?;
     if thread_count > 1 {
@@ -1390,7 +2085,10 @@ fn create_tar_zst_archive<F>(
 where
     F: FnMut(u64),
 {
-    let encoder = create_zstd_encoder(output_file, options)?;
+    let encoder = create_zstd_encoder(
+        BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+        options,
+    )?;
     let mut builder = TarBuilder::new(encoder);
     let mut seen_entries = HashSet::new();
     add_sources_to_tar(
@@ -1406,11 +2104,14 @@ where
     builder
         .finish()
         .with_context(|| "Failed to finalize tar.zst archive")?;
-    builder
+    let mut buffered = builder
         .into_inner()
         .with_context(|| "Failed to finalize tar.zst archive")?
         .finish()
         .with_context(|| "Failed to finish zstd stream")?;
+    buffered
+        .flush()
+        .with_context(|| "Failed to flush tar.zst output")?;
     Ok(())
 }
 
@@ -1428,7 +2129,13 @@ where
     F: FnMut(u64),
 {
     let _ = options;
-    let encoder = lz4_flex::frame::FrameEncoder::new(output_file);
+    let frame_info = Lz4FrameInfo::new()
+        .block_size(Lz4BlockSize::Max4MB)
+        .block_mode(Lz4BlockMode::Independent);
+    let encoder = lz4_flex::frame::FrameEncoder::with_frame_info(
+        frame_info,
+        BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+    );
     let mut builder = TarBuilder::new(encoder);
     let mut seen_entries = HashSet::new();
     add_sources_to_tar(
@@ -1444,25 +2151,28 @@ where
     builder
         .finish()
         .with_context(|| "Failed to finalize tar.lz4 archive")?;
-    builder
+    let mut buffered = builder
         .into_inner()
         .with_context(|| "Failed to finalize tar.lz4 archive")?
         .finish()
         .with_context(|| "Failed to finish lz4 frame")?;
+    buffered
+        .flush()
+        .with_context(|| "Failed to flush tar.lz4 output")?;
     Ok(())
 }
 
 const SEVENZ_SOLID_BLOCK_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const ZIP_PROGRESS_EMIT_BYTES: u64 = 1024 * 1024;
-const ZIP_PARALLEL_DEFLATE_MIN_FILE_BYTES: u64 = 32 * 1024 * 1024;
-const ZIP_PARALLEL_DEFLATE_MIN_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
-const ZIP_PARALLEL_DEFLATE_MAX_CHUNK_BYTES: u64 = 16 * 1024 * 1024;
+const ZIP_PARALLEL_DEFLATE_MIN_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const ZIP_PARALLEL_DEFLATE_MIN_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+const ZIP_PARALLEL_DEFLATE_MAX_CHUNK_BYTES: u64 = 8 * 1024 * 1024;
 const ZIP_PARALLEL_DEFLATE_WINDOW_BYTES: u64 = 32 * 1024;
-const ZIP_PARALLEL_DEFLATE_OUTPUT_BUFFER_BYTES: usize = 1024 * 1024;
+const ZIP_PARALLEL_DEFLATE_OUTPUT_BUFFER_BYTES: usize = 512 * 1024;
 const ZIP_PARALLEL_DIRECT_DEFLATE_MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const ZIP_PARALLEL_DIRECT_DEFLATE_MAX_INFLIGHT_INPUT_BYTES: u64 = 1024 * 1024 * 1024;
-const ZIP_PARALLEL_DIRECT_MIXED_MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
-const ZIP_PARALLEL_DIRECT_MIXED_MAX_FILE_COUNT: usize = 1024;
+const ZIP_PARALLEL_DIRECT_MIXED_MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+const ZIP_PARALLEL_DIRECT_MIXED_MAX_FILE_COUNT: usize = 16_384;
 const ZIP_LOCAL_FILE_HEADER_SIGNATURE: u32 = 0x0403_4B50;
 const ZIP_CENTRAL_DIRECTORY_HEADER_SIGNATURE: u32 = 0x0201_4B50;
 const ZIP_END_OF_CENTRAL_DIRECTORY_SIGNATURE: u32 = 0x0605_4B50;
@@ -1558,12 +2268,6 @@ struct ParallelZipFileEntryOutput {
     compressed_size: u64,
     uncompressed_size: u64,
     external_attributes: u32,
-}
-
-#[derive(Debug)]
-struct ParallelZipFileInput {
-    bytes: Vec<u8>,
-    crc32: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2048,7 +2752,19 @@ where
 
     match options.format {
         CompressionFormat::Gz => {
-            if input_len <= GZIP_LIBDEFLATER_MAX_BYTES {
+            if options.thread_count > 1 && input_len >= 2 * 1024 * 1024 {
+                let mut encoder = ParallelGzipWriter::new(
+                    BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+                    options.level.gzip_level(),
+                    options.thread_count as usize,
+                )?;
+                copy_stream_unallocated(&mut reader, &mut encoder)
+                    .with_context(|| format!("Failed to compress {}", source.display()))?;
+                let mut buffered = encoder
+                    .finish()
+                    .with_context(|| format!("Failed to finalize {}", source.display()))?;
+                buffered.flush()?;
+            } else if input_len <= GZIP_LIBDEFLATER_MAX_BYTES {
                 let mut input_data = Vec::with_capacity(input_len as usize);
                 reader
                     .read_to_end(&mut input_data)
@@ -2059,47 +2775,80 @@ where
                     .write_all(&compressed)
                     .with_context(|| format!("Failed to write {}", source.display()))?;
             } else {
-                let mut encoder =
-                    GzEncoder::new(output_file, GzCompression::new(options.level.gzip_level()));
-                io::copy(&mut reader, &mut encoder)
+                let mut encoder = GzEncoder::new(
+                    BufWriter::with_capacity(1024 * 1024, output_file),
+                    GzCompression::new(options.level.gzip_level()),
+                );
+                copy_stream_unallocated(&mut reader, &mut encoder)
                     .with_context(|| format!("Failed to compress {}", source.display()))?;
-                encoder
+                let mut buffered = encoder
                     .finish()
                     .with_context(|| format!("Failed to finalize {}", source.display()))?;
+                buffered.flush()?;
             }
         }
         CompressionFormat::Bz2 => {
-            let mut encoder =
-                BzEncoder::new(output_file, BzCompression::new(options.level.bzip2_level()));
-            io::copy(&mut reader, &mut encoder)
-                .with_context(|| format!("Failed to compress {}", source.display()))?;
-            encoder
-                .finish()
-                .with_context(|| format!("Failed to finalize {}", source.display()))?;
+            if options.thread_count > 1 && input_len >= 1024 * 1024 {
+                let mut encoder = ParallelBzip2Writer::new(
+                    BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+                    options.level.bzip2_level(),
+                    options.thread_count as usize,
+                );
+                copy_stream_unallocated(&mut reader, &mut encoder)
+                    .with_context(|| format!("Failed to compress {}", source.display()))?;
+                let mut buffered = encoder
+                    .finish()
+                    .with_context(|| format!("Failed to finalize {}", source.display()))?;
+                buffered.flush()?;
+            } else {
+                let mut encoder = BzEncoder::new(
+                    BufWriter::with_capacity(1024 * 1024, output_file),
+                    BzCompression::new(options.level.bzip2_level()),
+                );
+                copy_stream_unallocated(&mut reader, &mut encoder)
+                    .with_context(|| format!("Failed to compress {}", source.display()))?;
+                let mut buffered = encoder
+                    .finish()
+                    .with_context(|| format!("Failed to finalize {}", source.display()))?;
+                buffered.flush()?;
+            }
         }
         CompressionFormat::Xz => {
-            let mut encoder = create_xz_encoder(output_file, options)?;
-            io::copy(&mut reader, &mut encoder)
+            let mut encoder =
+                create_xz_encoder(BufWriter::with_capacity(1024 * 1024, output_file), options)?;
+            copy_stream_unallocated(&mut reader, &mut encoder)
                 .with_context(|| format!("Failed to compress {}", source.display()))?;
-            encoder
+            let mut buffered = encoder
                 .finish()
                 .with_context(|| format!("Failed to finalize {}", source.display()))?;
+            buffered.flush()?;
         }
         CompressionFormat::Zst => {
-            let mut encoder = create_zstd_encoder(output_file, options)?;
-            io::copy(&mut reader, &mut encoder)
+            let mut encoder = create_zstd_encoder(
+                BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+                options,
+            )?;
+            copy_stream_unallocated(&mut reader, &mut encoder)
                 .with_context(|| format!("Failed to compress {}", source.display()))?;
-            encoder
+            let mut buffered = encoder
                 .finish()
                 .with_context(|| format!("Failed to finalize {}", source.display()))?;
+            buffered.flush()?;
         }
         CompressionFormat::Lz4 => {
-            let mut encoder = lz4_flex::frame::FrameEncoder::new(output_file);
-            io::copy(&mut reader, &mut encoder)
+            let frame_info = Lz4FrameInfo::new()
+                .block_size(Lz4BlockSize::Max4MB)
+                .block_mode(Lz4BlockMode::Independent);
+            let mut encoder = lz4_flex::frame::FrameEncoder::with_frame_info(
+                frame_info,
+                BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+            );
+            copy_stream_unallocated(&mut reader, &mut encoder)
                 .with_context(|| format!("Failed to compress {}", source.display()))?;
-            encoder
+            let mut buffered = encoder
                 .finish()
                 .with_context(|| format!("Failed to finalize {}", source.display()))?;
+            buffered.flush()?;
         }
         _ => bail!("Unsupported single-file stream format: {}", options.format),
     }
@@ -2269,7 +3018,8 @@ where
                 )?;
             }
             CompressionFormat::Tar => {
-                let mut builder = TarBuilder::new(output_file);
+                let mut builder =
+                    TarBuilder::new(BufWriter::with_capacity(2 * 1024 * 1024, output_file));
                 add_sources_to_tar(
                     &mut builder,
                     sources,
@@ -2280,55 +3030,21 @@ where
                     progress,
                     should_cancel,
                 )?;
-                builder.finish().with_context(|| {
+                let mut buffered = builder.into_inner().with_context(|| {
                     format!("Failed to finalize archive {}", staged_output.display())
+                })?;
+                buffered.flush().with_context(|| {
+                    format!("Failed to flush archive {}", staged_output.display())
                 })?;
             }
             CompressionFormat::TarGz => {
-                let total_source_bytes: u64 = sources
-                    .iter()
-                    .filter_map(|s| estimate_dir_size(s).ok())
-                    .sum();
                 let has_password = options.password().is_some();
-                if total_source_bytes <= GZIP_LIBDEFLATER_MAX_BYTES && !has_password {
-                    // Build tar in a temp file, then compress with libdeflater gzip
-                    let temp_dir = std::env::temp_dir();
-                    let temp_path =
-                        temp_dir.join(format!(".fastzip_tar_{}.tmp", std::process::id()));
-                    {
-                        let temp_file = File::create(&temp_path).with_context(
-                            || "Failed to create temporary file for tar.gz compression",
-                        )?;
-                        let buf = BufWriter::new(temp_file);
-                        let mut builder = TarBuilder::new(buf);
-                        add_sources_to_tar(
-                            &mut builder,
-                            sources,
-                            &mut report,
-                            &mut seen_entries,
-                            &excluded_paths,
-                            &excluded_outputs,
-                            progress,
-                            should_cancel,
-                        )?;
-                        builder
-                            .finish()
-                            .with_context(|| "Failed to finalize tar stage for gzip compression")?;
-                    }
-                    let mut tar_data = Vec::new();
-                    File::open(&temp_path)
-                        .with_context(|| "Failed to open temporary tar for gzip compression")?
-                        .read_to_end(&mut tar_data)
-                        .with_context(|| "Failed to read temporary tar for gzip compression")?;
-                    let _ = fs::remove_file(&temp_path);
-                    let mut compressor = create_gzip_compressor(options.level)?;
-                    let compressed = compress_gzip_bytes(&tar_data, &mut compressor)?;
-                    output_file
-                        .write_all(&compressed)
-                        .with_context(|| "Failed to write gzip-compressed output")?;
-                } else {
-                    let encoder =
-                        GzEncoder::new(output_file, GzCompression::new(options.level.gzip_level()));
+                if options.thread_count > 1 && !has_password {
+                    let encoder = ParallelGzipWriter::new(
+                        BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+                        options.level.gzip_level(),
+                        options.thread_count as usize,
+                    )?;
                     let mut builder = TarBuilder::new(encoder);
                     add_sources_to_tar(
                         &mut builder,
@@ -2343,7 +3059,141 @@ where
                     builder.finish().with_context(|| {
                         format!("Failed to finalize archive {}", staged_output.display())
                     })?;
-                    builder
+                    let mut buffered = builder
+                        .into_inner()
+                        .with_context(|| {
+                            format!("Failed to finalize archive {}", staged_output.display())
+                        })?
+                        .finish()
+                        .with_context(|| {
+                            format!(
+                                "Failed to finish gzip stream for {}",
+                                staged_output.display()
+                            )
+                        })?;
+                    buffered.flush().with_context(|| {
+                        format!("Failed to flush archive {}", staged_output.display())
+                    })?;
+                } else {
+                    let total_source_bytes: u64 = sources
+                        .iter()
+                        .filter_map(|s| estimate_dir_size(s).ok())
+                        .sum();
+                    if total_source_bytes <= GZIP_LIBDEFLATER_IN_MEMORY_MAX_BYTES && !has_password {
+                        let mut tar_data = Vec::with_capacity(
+                            (total_source_bytes as usize).saturating_add(64 * 1024),
+                        );
+                        {
+                            let mut builder = TarBuilder::new(&mut tar_data);
+                            add_sources_to_tar(
+                                &mut builder,
+                                sources,
+                                &mut report,
+                                &mut seen_entries,
+                                &excluded_paths,
+                                &excluded_outputs,
+                                progress,
+                                should_cancel,
+                            )?;
+                            builder.finish().with_context(
+                                || "Failed to finalize tar stage for gzip compression",
+                            )?;
+                        }
+                        let mut compressor = create_gzip_compressor(options.level)?;
+                        let compressed = compress_gzip_bytes(&tar_data, &mut compressor)?;
+                        output_file
+                            .write_all(&compressed)
+                            .with_context(|| "Failed to write gzip-compressed output")?;
+                    } else {
+                        let encoder = GzEncoder::new(
+                            BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+                            GzCompression::new(options.level.gzip_level()),
+                        );
+                        let mut builder = TarBuilder::new(encoder);
+                        add_sources_to_tar(
+                            &mut builder,
+                            sources,
+                            &mut report,
+                            &mut seen_entries,
+                            &excluded_paths,
+                            &excluded_outputs,
+                            progress,
+                            should_cancel,
+                        )?;
+                        builder.finish().with_context(|| {
+                            format!("Failed to finalize archive {}", staged_output.display())
+                        })?;
+                        let mut buffered = builder
+                            .into_inner()
+                            .with_context(|| {
+                                format!("Failed to finalize archive {}", staged_output.display())
+                            })?
+                            .finish()
+                            .with_context(|| {
+                                format!("Failed to finalize archive {}", staged_output.display())
+                            })?;
+                        buffered.flush().with_context(|| {
+                            format!("Failed to flush archive {}", staged_output.display())
+                        })?;
+                    }
+                }
+            }
+            CompressionFormat::TarBz2 => {
+                if options.thread_count > 1 {
+                    let encoder = ParallelBzip2Writer::new(
+                        BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+                        options.level.bzip2_level(),
+                        options.thread_count as usize,
+                    );
+                    let mut builder = TarBuilder::new(encoder);
+                    add_sources_to_tar(
+                        &mut builder,
+                        sources,
+                        &mut report,
+                        &mut seen_entries,
+                        &excluded_paths,
+                        &excluded_outputs,
+                        progress,
+                        should_cancel,
+                    )?;
+                    builder.finish().with_context(|| {
+                        format!("Failed to finalize archive {}", staged_output.display())
+                    })?;
+                    let mut buffered = builder
+                        .into_inner()
+                        .with_context(|| {
+                            format!("Failed to finalize archive {}", staged_output.display())
+                        })?
+                        .finish()
+                        .with_context(|| {
+                            format!(
+                                "Failed to finish bzip2 stream for {}",
+                                staged_output.display()
+                            )
+                        })?;
+                    buffered.flush().with_context(|| {
+                        format!("Failed to flush archive {}", staged_output.display())
+                    })?;
+                } else {
+                    let encoder = BzEncoder::new(
+                        BufWriter::with_capacity(1024 * 1024, output_file),
+                        BzCompression::new(options.level.bzip2_level()),
+                    );
+                    let mut builder = TarBuilder::new(encoder);
+                    add_sources_to_tar(
+                        &mut builder,
+                        sources,
+                        &mut report,
+                        &mut seen_entries,
+                        &excluded_paths,
+                        &excluded_outputs,
+                        progress,
+                        should_cancel,
+                    )?;
+                    builder.finish().with_context(|| {
+                        format!("Failed to finalize archive {}", staged_output.display())
+                    })?;
+                    let mut buffered = builder
                         .into_inner()
                         .with_context(|| {
                             format!("Failed to finalize archive {}", staged_output.display())
@@ -2352,37 +3202,16 @@ where
                         .with_context(|| {
                             format!("Failed to finalize archive {}", staged_output.display())
                         })?;
+                    buffered.flush().with_context(|| {
+                        format!("Failed to flush archive {}", staged_output.display())
+                    })?;
                 }
             }
-            CompressionFormat::TarBz2 => {
-                let encoder =
-                    BzEncoder::new(output_file, BzCompression::new(options.level.bzip2_level()));
-                let mut builder = TarBuilder::new(encoder);
-                add_sources_to_tar(
-                    &mut builder,
-                    sources,
-                    &mut report,
-                    &mut seen_entries,
-                    &excluded_paths,
-                    &excluded_outputs,
-                    progress,
-                    should_cancel,
-                )?;
-                builder.finish().with_context(|| {
-                    format!("Failed to finalize archive {}", staged_output.display())
-                })?;
-                builder
-                    .into_inner()
-                    .with_context(|| {
-                        format!("Failed to finalize archive {}", staged_output.display())
-                    })?
-                    .finish()
-                    .with_context(|| {
-                        format!("Failed to finalize archive {}", staged_output.display())
-                    })?;
-            }
             CompressionFormat::TarXz => {
-                let encoder = create_xz_encoder(output_file, &options)?;
+                let encoder = create_xz_encoder(
+                    BufWriter::with_capacity(1024 * 1024, output_file),
+                    &options,
+                )?;
                 let mut builder = TarBuilder::new(encoder);
                 add_sources_to_tar(
                     &mut builder,
@@ -2397,7 +3226,7 @@ where
                 builder.finish().with_context(|| {
                     format!("Failed to finalize archive {}", staged_output.display())
                 })?;
-                builder
+                let mut buffered = builder
                     .into_inner()
                     .with_context(|| {
                         format!("Failed to finalize archive {}", staged_output.display())
@@ -2406,6 +3235,9 @@ where
                     .with_context(|| {
                         format!("Failed to finalize archive {}", staged_output.display())
                     })?;
+                buffered.flush().with_context(|| {
+                    format!("Failed to flush archive {}", staged_output.display())
+                })?;
             }
             CompressionFormat::TarZst => {
                 create_tar_zst_archive(
@@ -3605,6 +4437,7 @@ fn compress_parallel_zip_file_chunk(
 ) -> Result<()> {
     let mut pending_progress = 0u64;
     let mut deflate_compressor = create_zip_whole_buffer_deflate_compressor(level)?;
+    let mut reusable_input = Vec::new();
 
     for file in chunk.files {
         if cancel_requested.load(Ordering::Relaxed) {
@@ -3612,35 +4445,39 @@ fn compress_parallel_zip_file_chunk(
         }
 
         let entry_name = file.archive_path.as_bytes().to_vec();
-        let input = read_parallel_zip_file_bytes(
+        let crc32 = read_parallel_zip_file_bytes_into(
             &file.source_path,
             file.input_len,
             progress_tx,
-            Arc::clone(&cancel_requested),
+            &cancel_requested,
             &mut pending_progress,
+            &mut reusable_input,
         )?;
 
         let (header_layout, compressed) = match file.zip_method {
             ZipCompressionMethod::Stored => {
-                (stored_file_zip_header_layout(file.input_len), input.bytes)
+                let cap = reusable_input.capacity();
+                let owned = std::mem::replace(&mut reusable_input, Vec::with_capacity(cap));
+                (stored_file_zip_header_layout(file.input_len), owned)
             }
             ZipCompressionMethod::Deflate => (
                 deflate_zip_header_layout(file.input_len),
-                compress_zip_whole_buffer_deflate_bytes(&input.bytes, &mut deflate_compressor)?,
+                compress_zip_whole_buffer_deflate_bytes(&reusable_input, &mut deflate_compressor)?,
             ),
             ZipCompressionMethod::Zstd => (
                 single_entry_zip_header_layout(file.input_len, ZIP_ZSTD_METHOD_ID),
-                compress_zstd_bytes(&input.bytes, level)?,
+                compress_zstd_bytes(&reusable_input, level)?,
             ),
             ZipCompressionMethod::Bzip2 => (
                 single_entry_zip_header_layout(file.input_len, ZIP_BZIP2_METHOD_ID),
-                compress_bzip2_bytes(&input.bytes, level)?,
+                compress_bzip2_bytes(&reusable_input, level)?,
             ),
             ZipCompressionMethod::Xz => (
                 single_entry_zip_header_layout(file.input_len, ZIP_XZ_METHOD_ID),
-                compress_xz_bytes(&input.bytes, level)?,
+                compress_xz_bytes(&reusable_input, level)?,
             ),
         };
+        reusable_input.clear();
         let compressed_size = compressed.len() as u64;
 
         result_tx
@@ -3649,7 +4486,7 @@ fn compress_parallel_zip_file_chunk(
                 header_layout,
                 entry_name,
                 compressed,
-                crc32: input.crc32,
+                crc32,
                 compressed_size,
                 uncompressed_size: file.input_len,
                 external_attributes: ZIP_REGULAR_FILE_UNIX_MODE << 16,
@@ -3661,43 +4498,47 @@ fn compress_parallel_zip_file_chunk(
     Ok(())
 }
 
-fn read_parallel_zip_file_bytes(
+fn read_parallel_zip_file_bytes_into(
     source_path: &Path,
     expected_len: u64,
     progress_tx: &mpsc::Sender<u64>,
-    cancel_requested: Arc<AtomicBool>,
+    cancel_requested: &Arc<AtomicBool>,
     pending_progress: &mut u64,
-) -> Result<ParallelZipFileInput> {
+    bytes: &mut Vec<u8>,
+) -> Result<u32> {
     let mut input = File::open(source_path)
         .with_context(|| format!("Failed to open {}", source_path.display()))?;
     let capacity = usize::try_from(expected_len)
         .context("ZIP direct worker input exceeded addressable memory")?;
-    let mut bytes = vec![0u8; capacity];
+    bytes.clear();
+    if bytes.capacity() < capacity {
+        bytes.reserve(capacity - bytes.len());
+    }
+
     let mut crc = Crc32Hasher::new();
-    let mut offset = 0usize;
-    while offset < bytes.len() {
+    while bytes.len() < capacity {
         if cancel_requested.load(Ordering::Relaxed) {
             bail!("Operation canceled");
         }
 
-        let end = (offset + ZIP_PROGRESS_EMIT_BYTES as usize).min(bytes.len());
-        let slice = &mut bytes[offset..end];
+        let read_len = (capacity - bytes.len()).min(ZIP_PROGRESS_EMIT_BYTES as usize);
+        let spare = &mut bytes.spare_capacity_mut()[..read_len];
+        let slice =
+            unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, read_len) };
         input.read_exact(slice).with_context(|| {
             format!("Failed to read ZIP worker input {}", source_path.display())
         })?;
         crc.update(slice);
-        let read = slice.len() as u64;
-        offset = end;
-        *pending_progress = pending_progress.saturating_add(read);
+        unsafe {
+            bytes.set_len(bytes.len() + read_len);
+        }
+        *pending_progress = pending_progress.saturating_add(read_len as u64);
         if *pending_progress >= ZIP_PROGRESS_EMIT_BYTES {
             flush_parallel_zip_progress(progress_tx, pending_progress);
         }
     }
 
-    Ok(ParallelZipFileInput {
-        bytes,
-        crc32: crc.finalize(),
-    })
+    Ok(crc.finalize())
 }
 
 fn read_zip_file_bytes_into<F>(
@@ -3802,7 +4643,7 @@ where
 }
 
 fn write_parallel_deflate_single_file_zip_archive<F>(
-    mut output: File,
+    output: File,
     directories: &[PreparedZipDirectory],
     file: &PreparedZipFile,
     report: &mut CompressionReport,
@@ -3814,6 +4655,7 @@ fn write_parallel_deflate_single_file_zip_archive<F>(
 where
     F: FnMut(u64),
 {
+    let mut output = BufWriter::with_capacity(4 * 1024 * 1024, output);
     let directory_layout = stored_directory_zip_header_layout();
     let file_layout = deflate_zip_header_layout(file.input_len);
     let file_entry_name = file.archive_path.as_bytes().to_vec();
@@ -3886,6 +4728,14 @@ where
     Ok(())
 }
 
+struct ParallelDeflateScratch {
+    input_file: File,
+    compressor: RawDeflateCompressor,
+    chunk_buf: Vec<u8>,
+    dictionary_buf: Vec<u8>,
+    scratch: Vec<u8>,
+}
+
 fn write_parallel_deflate_entry_data<W, F>(
     output: &mut W,
     file: &PreparedZipFile,
@@ -3905,14 +4755,85 @@ where
     let mut worker_handles = Vec::with_capacity(worker_count);
 
     cancel_requested.store(false, Ordering::Relaxed);
+    let mmap_shared = File::open(&file.source_path)
+        .ok()
+        .and_then(|f| try_mmap_file(&f))
+        .filter(|m| m.len() as u64 == file.input_len)
+        .map(Arc::new);
 
     for _ in 0..worker_count {
         let source_path = file.source_path.clone();
+        let mmap_worker = mmap_shared.clone();
         let shared_specs = Arc::clone(&shared_specs);
         let cancel_requested = Arc::clone(cancel_requested);
         let message_tx = message_tx.clone();
         let level = options.level;
         worker_handles.push(Some(thread::spawn(move || -> Result<()> {
+            if let Some(mmap) = mmap_worker {
+                let mut compressor = create_zip_deflate_compressor(level);
+                let mut scratch = vec![0u8; ZIP_PARALLEL_DEFLATE_OUTPUT_BUFFER_BYTES];
+                loop {
+                    if cancel_requested.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let spec = {
+                        let mut pending_specs = shared_specs
+                            .lock()
+                            .map_err(|_| anyhow!("Parallel deflate task queue was poisoned"))?;
+                        pending_specs.pop_front()
+                    };
+                    let Some(spec) = spec else {
+                        break;
+                    };
+
+                    let start = spec.offset as usize;
+                    let end = start + spec.input_len as usize;
+                    let dict_start =
+                        start.saturating_sub(ZIP_PARALLEL_DEFLATE_WINDOW_BYTES as usize);
+                    let dict_opt = (dict_start < start).then_some(&mmap[dict_start..start]);
+                    let chunk_slice = &mmap[start..end];
+
+                    let result = (|| -> Result<ParallelDeflateChunkOutput> {
+                        if cancel_requested.load(Ordering::Relaxed) {
+                            bail!("Operation canceled");
+                        }
+                        let mut crc = Crc32Hasher::new();
+                        crc.update(chunk_slice);
+                        let compressed =
+                            compress_parallel_deflate_bytes_with_compressor_and_scratch(
+                                chunk_slice,
+                                dict_opt,
+                                spec.is_last,
+                                &mut compressor,
+                                &mut scratch,
+                            )?;
+                        let _ =
+                            message_tx.send(ParallelDeflateWorkerMessage::Progress(spec.input_len));
+                        Ok(ParallelDeflateChunkOutput {
+                            index: spec.index,
+                            compressed,
+                            crc,
+                        })
+                    })();
+                    let failed = result.is_err();
+                    let _ = message_tx.send(ParallelDeflateWorkerMessage::Chunk(result));
+                    if failed {
+                        cancel_requested.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                }
+                return Ok(());
+            }
+
+            let input_file = File::open(&source_path)
+                .with_context(|| format!("Failed to open {}", source_path.display()))?;
+            let mut tls = ParallelDeflateScratch {
+                input_file,
+                compressor: create_zip_deflate_compressor(level),
+                chunk_buf: Vec::new(),
+                dictionary_buf: Vec::new(),
+                scratch: vec![0u8; ZIP_PARALLEL_DEFLATE_OUTPUT_BUFFER_BYTES],
+            };
             loop {
                 if cancel_requested.load(Ordering::Relaxed) {
                     break;
@@ -3928,12 +4849,12 @@ where
                     break;
                 };
 
-                let result = compress_parallel_deflate_chunk(
+                let result = compress_parallel_deflate_chunk_reused(
                     &source_path,
                     spec,
-                    level,
                     Arc::clone(&cancel_requested),
                     &message_tx,
+                    &mut tls,
                 );
                 let failed = result.is_err();
                 let _ = message_tx.send(ParallelDeflateWorkerMessage::Chunk(result));
@@ -4105,44 +5026,52 @@ where
     Ok(())
 }
 
-fn compress_parallel_deflate_chunk(
+fn compress_parallel_deflate_chunk_reused(
     source_path: &Path,
     spec: ParallelDeflateChunkSpec,
-    level: CompressionLevel,
     cancel_requested: Arc<AtomicBool>,
     message_tx: &mpsc::Sender<ParallelDeflateWorkerMessage>,
+    tls: &mut ParallelDeflateScratch,
 ) -> Result<ParallelDeflateChunkOutput> {
     if cancel_requested.load(Ordering::Relaxed) {
         bail!("Operation canceled");
     }
 
-    let mut input = File::open(source_path)
-        .with_context(|| format!("Failed to open {}", source_path.display()))?;
-    let dictionary_len = spec.offset.min(ZIP_PARALLEL_DEFLATE_WINDOW_BYTES);
-    let dictionary = if dictionary_len > 0 {
-        input.seek(SeekFrom::Start(spec.offset - dictionary_len))?;
-        let mut dictionary = vec![0u8; dictionary_len as usize];
-        input.read_exact(&mut dictionary).with_context(|| {
-            format!(
-                "Failed to read the ZIP preset dictionary from {}",
-                source_path.display()
-            )
-        })?;
-        Some(dictionary)
+    let dictionary_len = spec.offset.min(ZIP_PARALLEL_DEFLATE_WINDOW_BYTES) as usize;
+    if dictionary_len > 0 {
+        tls.input_file
+            .seek(SeekFrom::Start(spec.offset - dictionary_len as u64))?;
+        tls.dictionary_buf.resize(dictionary_len, 0);
+        tls.input_file
+            .read_exact(&mut tls.dictionary_buf[..dictionary_len])
+            .with_context(|| {
+                format!(
+                    "Failed to read the ZIP preset dictionary from {}",
+                    source_path.display()
+                )
+            })?;
     } else {
-        None
-    };
+        tls.dictionary_buf.clear();
+    }
 
-    input.seek(SeekFrom::Start(spec.offset))?;
-    let mut chunk = vec![0u8; spec.input_len as usize];
+    let target_len = spec.input_len as usize;
+    tls.input_file.seek(SeekFrom::Start(spec.offset))?;
+    tls.chunk_buf.clear();
+    if tls.chunk_buf.capacity() < target_len {
+        tls.chunk_buf.reserve(target_len);
+    }
+
     let mut filled = 0usize;
     let mut pending_progress = 0u64;
-    while filled < chunk.len() {
+    while filled < target_len {
         if cancel_requested.load(Ordering::Relaxed) {
             bail!("Operation canceled");
         }
 
-        let bytes_read = input.read(&mut chunk[filled..]).with_context(|| {
+        let want = (target_len - filled).min(ZIP_PROGRESS_EMIT_BYTES as usize);
+        let spare = &mut tls.chunk_buf.spare_capacity_mut()[..want];
+        let slice = unsafe { std::slice::from_raw_parts_mut(spare.as_mut_ptr() as *mut u8, want) };
+        let bytes_read = tls.input_file.read(slice).with_context(|| {
             format!(
                 "Failed to read ZIP chunk from {} at offset {}",
                 source_path.display(),
@@ -4156,6 +5085,9 @@ fn compress_parallel_deflate_chunk(
             );
         }
 
+        unsafe {
+            tls.chunk_buf.set_len(filled + bytes_read);
+        }
         filled += bytes_read;
         pending_progress = pending_progress.saturating_add(bytes_read as u64);
         if pending_progress >= ZIP_PROGRESS_EMIT_BYTES {
@@ -4169,9 +5101,15 @@ fn compress_parallel_deflate_chunk(
     }
 
     let mut crc = Crc32Hasher::new();
-    crc.update(&chunk);
-    let compressed =
-        compress_parallel_deflate_bytes(&chunk, dictionary.as_deref(), spec.is_last, level)?;
+    crc.update(&tls.chunk_buf);
+    let dict_opt = (!tls.dictionary_buf.is_empty()).then_some(tls.dictionary_buf.as_slice());
+    let compressed = compress_parallel_deflate_bytes_with_compressor_and_scratch(
+        &tls.chunk_buf,
+        dict_opt,
+        spec.is_last,
+        &mut tls.compressor,
+        &mut tls.scratch,
+    )?;
 
     Ok(ParallelDeflateChunkOutput {
         index: spec.index,
@@ -4180,6 +5118,7 @@ fn compress_parallel_deflate_chunk(
     })
 }
 
+#[cfg(test)]
 fn compress_parallel_deflate_bytes(
     input: &[u8],
     dictionary: Option<&[u8]>,
@@ -4187,7 +5126,14 @@ fn compress_parallel_deflate_bytes(
     level: CompressionLevel,
 ) -> Result<Vec<u8>> {
     let mut compressor = create_zip_deflate_compressor(level);
-    compress_parallel_deflate_bytes_with_compressor(input, dictionary, is_last, &mut compressor)
+    let mut scratch = vec![0u8; ZIP_PARALLEL_DEFLATE_OUTPUT_BUFFER_BYTES];
+    compress_parallel_deflate_bytes_with_compressor_and_scratch(
+        input,
+        dictionary,
+        is_last,
+        &mut compressor,
+        &mut scratch,
+    )
 }
 
 fn create_zip_whole_buffer_deflate_compressor(
@@ -4240,6 +5186,26 @@ fn compress_xz_bytes(input: &[u8], level: CompressionLevel) -> Result<Vec<u8>> {
 }
 
 const GZIP_LIBDEFLATER_MAX_BYTES: u64 = 512 * 1024 * 1024;
+const GZIP_LIBDEFLATER_IN_MEMORY_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+fn copy_stream_unallocated<R: Read, W: Write>(reader: &mut R, writer: &mut W) -> io::Result<u64> {
+    thread_local! {
+        static STREAM_COPY_BUF: RefCell<Vec<u8>> = RefCell::new(vec![0u8; native::ARCHIVE_IO_BUF_BYTES]);
+    }
+    STREAM_COPY_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        let mut total = 0u64;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n])?;
+            total += n as u64;
+        }
+        Ok(total)
+    })
+}
 
 fn create_gzip_compressor(level: CompressionLevel) -> Result<WholeBufferDeflateCompressor> {
     let compression_level = WholeBufferDeflateLevel::new(level.gzip_level() as i32)
@@ -4264,11 +5230,12 @@ fn create_zip_deflate_compressor(level: CompressionLevel) -> RawDeflateCompresso
     RawDeflateCompressor::new(GzCompression::new(level.zip_deflate_level()), false)
 }
 
-fn compress_parallel_deflate_bytes_with_compressor(
+fn compress_parallel_deflate_bytes_with_compressor_and_scratch(
     input: &[u8],
     dictionary: Option<&[u8]>,
     is_last: bool,
     compressor: &mut RawDeflateCompressor,
+    scratch: &mut [u8],
 ) -> Result<Vec<u8>> {
     compressor.reset();
     if let Some(dictionary) = dictionary.filter(|dictionary| !dictionary.is_empty()) {
@@ -4277,8 +5244,7 @@ fn compress_parallel_deflate_bytes_with_compressor(
             .context("Failed to configure the ZIP preset dictionary")?;
     }
 
-    let mut output = Vec::with_capacity(input.len() / 2 + ZIP_PARALLEL_DEFLATE_OUTPUT_BUFFER_BYTES);
-    let mut scratch = [0u8; ZIP_PARALLEL_DEFLATE_OUTPUT_BUFFER_BYTES];
+    let mut output = Vec::with_capacity(input.len() / 2 + 128);
     let mut input_offset = 0usize;
     let final_flush = if is_last {
         FlushCompress::Finish
@@ -4295,7 +5261,7 @@ fn compress_parallel_deflate_bytes_with_compressor(
             FlushCompress::None
         };
         let status = compressor
-            .compress(&input[input_offset..], &mut scratch, flush)
+            .compress(&input[input_offset..], scratch, flush)
             .context("Failed to compress a ZIP deflate chunk")?;
         let consumed = (compressor.total_in() - before_in) as usize;
         let produced = (compressor.total_out() - before_out) as usize;
@@ -4305,9 +5271,13 @@ fn compress_parallel_deflate_bytes_with_compressor(
         }
 
         if input_offset >= input.len() {
-            match final_flush {
+            match flush {
                 FlushCompress::Finish if status == FlateStatus::StreamEnd => break,
-                FlushCompress::Sync if produced == 0 => break,
+                FlushCompress::Sync
+                    if produced < scratch.len() || status == FlateStatus::BufError =>
+                {
+                    break;
+                }
                 _ => {}
             }
         }
@@ -4805,9 +5775,11 @@ where
         let root_name = source
             .file_name()
             .ok_or_else(|| anyhow!("Failed to derive an archive name from {}", source.display()))?;
-        add_source_to_tar(
+        let source_canonical = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+        add_source_to_tar_with_canonical(
             builder,
             source,
+            &source_canonical,
             &PathBuf::from(root_name),
             report,
             seen_entries,
@@ -4820,9 +5792,10 @@ where
     Ok(())
 }
 
-fn add_source_to_tar<W, F>(
+fn add_source_to_tar_with_canonical<W, F>(
     builder: &mut TarBuilder<W>,
     source: &Path,
+    source_canonical: &Path,
     archive_path: &Path,
     report: &mut CompressionReport,
     seen_entries: &mut HashSet<String>,
@@ -4836,10 +5809,12 @@ where
     F: FnMut(u64),
 {
     ensure_not_canceled(should_cancel)?;
-    let source_canonical = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
     if excluded_paths
         .iter()
         .any(|path| source_canonical == *path || source_canonical.starts_with(path))
+        || excluded_outputs
+            .iter()
+            .any(|path| source_canonical == *path || source_canonical.starts_with(path))
     {
         return Ok(());
     }
@@ -4855,8 +5830,11 @@ where
 
         for child in children {
             let child_path = child.path();
-            let child_canonical =
-                fs::canonicalize(&child_path).unwrap_or_else(|_| child_path.clone());
+            let child_name = child.file_name();
+            let child_canonical = match child.file_type() {
+                Ok(file_type) if !file_type.is_symlink() => source_canonical.join(&child_name),
+                _ => fs::canonicalize(&child_path).unwrap_or_else(|_| child_path.clone()),
+            };
             if excluded_paths
                 .iter()
                 .any(|path| child_canonical == *path || child_canonical.starts_with(path))
@@ -4867,10 +5845,11 @@ where
                 continue;
             }
 
-            add_source_to_tar(
+            add_source_to_tar_with_canonical(
                 builder,
                 &child_path,
-                &archive_path.join(child.file_name()),
+                &child_canonical,
+                &archive_path.join(child_name),
                 report,
                 seen_entries,
                 excluded_paths,
@@ -4966,19 +5945,29 @@ where
     R: Read + ?Sized,
     F: FnMut(u64),
 {
-    let staged_output = temporary_output_path(destination)?;
+    let atomic_replace = scan_files || destination.exists();
+    let write_target = if atomic_replace {
+        temporary_output_path(destination)?
+    } else {
+        destination.to_path_buf()
+    };
+
     let result = (|| -> Result<()> {
-        let mut output = File::create(&staged_output)
-            .with_context(|| format!("Failed to create {}", staged_output.display()))?;
-        copy_with_progress(reader, &mut output, progress, should_cancel)
+        let output = File::create(&write_target)
+            .with_context(|| format!("Failed to create {}", write_target.display()))?;
+        let mut buffered_output = BufWriter::with_capacity(256 * 1024, output);
+        copy_with_progress(reader, &mut buffered_output, progress, should_cancel)
             .with_context(|| format!("Failed to extract {}", destination.display()))?;
-        output.flush().ok();
-        drop(output);
+        buffered_output
+            .flush()
+            .with_context(|| format!("Failed to flush {}", write_target.display()))?;
+        drop(buffered_output);
+
         if scan_files {
-            let data = fs::read(&staged_output).with_context(|| {
+            let data = fs::read(&write_target).with_context(|| {
                 format!(
                     "Failed to read staged output for AMSI scan: {}",
-                    staged_output.display()
+                    write_target.display()
                 )
             })?;
             let name = destination
@@ -4994,13 +5983,15 @@ where
                 },
             )?;
         }
-        commit_staged_output_file(&staged_output, destination)?;
+        if atomic_replace {
+            commit_staged_output_file(&write_target, destination)?;
+        }
         Ok(())
     })();
 
     if result.is_err() {
-        let _ = fs::remove_file(&staged_output);
-        if let Some(parent) = staged_output.parent() {
+        let _ = fs::remove_file(&write_target);
+        if let Some(parent) = destination.parent() {
             let _ = remove_empty_directories_upward(parent, destination.parent());
         }
     } else {
@@ -5243,27 +6234,32 @@ where
     W: Write,
     F: FnMut(u64),
 {
-    let mut buffer = vec![0u8; 1024 * 1024];
-    let mut total = 0u64;
-
-    loop {
-        if should_cancel() {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Operation canceled",
-            ));
-        }
-        let bytes_read = reader.read(&mut buffer)?;
-        if bytes_read == 0 {
-            break;
-        }
-
-        writer.write_all(&buffer[..bytes_read])?;
-        total += bytes_read as u64;
-        progress(bytes_read as u64);
+    thread_local! {
+        static IO_COPY_BUF: RefCell<Vec<u8>> = RefCell::new(vec![0u8; native::ARCHIVE_IO_BUF_BYTES]);
     }
+    IO_COPY_BUF.with(|cell| {
+        let mut buffer = cell.borrow_mut();
+        let mut total = 0u64;
 
-    Ok(total)
+        loop {
+            if should_cancel() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Operation canceled",
+                ));
+            }
+            let bytes_read = reader.read(&mut buffer)?;
+            if bytes_read == 0 {
+                break;
+            }
+
+            writer.write_all(&buffer[..bytes_read])?;
+            total += bytes_read as u64;
+            progress(bytes_read as u64);
+        }
+
+        Ok(total)
+    })
 }
 
 struct ProgressReader<'a, R, F, C> {
@@ -5454,6 +6450,51 @@ pub(crate) fn amsi_scan_data(
     _options: &ExtractOptions,
 ) -> Result<()> {
     Ok(())
+}
+
+pub(crate) fn ensure_directory_cached(
+    path: &Path,
+    report: &mut ExtractionReport,
+    known_dirs: &mut HashSet<PathBuf>,
+) -> Result<()> {
+    if path.as_os_str().is_empty() || known_dirs.contains(path) {
+        return Ok(());
+    }
+    create_directory(path, report)?;
+    known_dirs.insert(path.to_path_buf());
+    Ok(())
+}
+
+pub(crate) fn prepare_output_file_cached(
+    destination: &Path,
+    overwrite_mode: OverwriteMode,
+    report: &mut ExtractionReport,
+    known_dirs: &mut HashSet<PathBuf>,
+) -> Result<bool> {
+    if let Some(parent) = destination.parent() {
+        ensure_directory_cached(parent, report, known_dirs)?;
+    }
+
+    if destination.exists() {
+        match overwrite_mode {
+            OverwriteMode::Overwrite => {
+                if destination.is_dir() {
+                    bail!(
+                        "Cannot overwrite directory with file: {}",
+                        destination.display()
+                    );
+                }
+                Ok(true)
+            }
+            OverwriteMode::Skip => Ok(false),
+            OverwriteMode::Error => bail!(
+                "Refusing to overwrite existing file {}",
+                destination.display()
+            ),
+        }
+    } else {
+        Ok(true)
+    }
 }
 
 pub(crate) fn prepare_output_file(
@@ -5671,10 +6712,6 @@ fn wildcard_match(pattern: &str, candidate: &str) -> bool {
     }
 
     pi == p.len()
-}
-
-pub(crate) fn open_context(path: &Path) -> impl FnOnce() -> String + '_ {
-    move || format!("Failed to open {}", path.display())
 }
 
 #[cfg(test)]

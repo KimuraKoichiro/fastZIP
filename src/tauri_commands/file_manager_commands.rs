@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 
+use rayon::prelude::*;
+
 use crate::archive::ArchiveFormat;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -223,27 +225,36 @@ pub(crate) fn compute_path_size_and_count(path: &Path) -> (u64, u64) {
         return (0, 0);
     }
 
-    let mut total_size = 0u64;
-    let mut total_files = 0u64;
-    let mut stack = vec![path.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let entry_path = entry.path();
-            let Ok(entry_meta) = entry.metadata() else {
-                continue;
-            };
-            if entry_meta.is_dir() {
-                stack.push(entry_path);
-            } else if entry_meta.is_file() {
-                total_size = total_size.saturating_add(entry_meta.len());
-                total_files = total_files.saturating_add(1);
-            }
-        }
+    compute_dir_parallel(path)
+}
+
+fn compute_dir_parallel(dir: &Path) -> (u64, u64) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let children: Vec<_> = entries.flatten().collect();
+    if children.is_empty() {
+        return (0, 0);
     }
-    (total_size, total_files)
+
+    children
+        .into_par_iter()
+        .map(|entry| {
+            let Ok(meta) = entry.metadata() else {
+                return (0, 0);
+            };
+            if meta.is_dir() {
+                compute_dir_parallel(&entry.path())
+            } else if meta.is_file() {
+                (meta.len(), 1)
+            } else {
+                (0, 0)
+            }
+        })
+        .reduce(
+            || (0, 0),
+            |a, b| (a.0.saturating_add(b.0), a.1.saturating_add(b.1)),
+        )
 }
 
 #[tauri::command]

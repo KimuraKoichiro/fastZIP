@@ -25,8 +25,8 @@ export default function UpdateDialog() {
   if (!update || dismissed) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-[2px] flex items-center justify-center z-50 p-4">
-      <div className="bg-surface border border-line-strong rounded-xl shadow-modal p-5 max-w-md w-full">
+    <div className="fixed inset-0 bg-black/60 backdrop-blur-[2px] flex items-center justify-center z-50 p-4">
+      <div className="bg-surface border border-line-strong rounded-lg shadow-modal p-5 max-w-md w-full panel-machined">
         <div className="flex items-start justify-between gap-3 mb-3">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-accent-soft text-accent-fg flex items-center justify-center">

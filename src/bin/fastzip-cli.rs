@@ -82,7 +82,7 @@ enum Command {
         level: CompressionLevelArg,
         #[arg(long, value_enum, default_value_t = ZipMethodArg::Deflate)]
         method: ZipMethodArg,
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = 0)]
         threads: u32,
         #[arg(long)]
         password: Option<String>,
@@ -398,11 +398,22 @@ fn run() -> Result<()> {
                     })
                 })
             };
+            let resolved_threads = preset_threads
+                .unwrap_or_else(|| {
+                    if threads == 0 {
+                        std::thread::available_parallelism()
+                            .map(|n| n.get() as u32)
+                            .unwrap_or(4)
+                    } else {
+                        threads
+                    }
+                })
+                .max(1);
             let options = CompressionOptions {
                 format: detected_format,
                 level: preset_level.unwrap_or_else(|| map_compression_level(level)),
                 zip_method: preset_method.unwrap_or_else(|| map_zip_method(method)),
-                thread_count: preset_threads.unwrap_or(threads).max(1),
+                thread_count: resolved_threads,
                 password,
                 encrypt_file_names: preset_encrypt.unwrap_or(encrypt_file_names),
                 split_volume_size,

@@ -109,6 +109,7 @@ export interface ExtractRequest {
   scan_files: boolean;
   selected_entries: string[] | null;
   smart_extract: boolean;
+  known_total_bytes?: number | null;
 }
 
 export interface CompressionOptions {
@@ -223,6 +224,7 @@ export interface SystemInfo {
   version: string;
   sfx_available: boolean;
   amsi_available: boolean;
+  engine_features?: string[];
 }
 
 export type LaunchIntent =

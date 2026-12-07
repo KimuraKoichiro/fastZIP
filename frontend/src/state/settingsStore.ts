@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { tauriInvoke } from "../lib/tauri";
+import { useCompressStore } from "./compressStore";
 import type { AppLocale, AppPreferences, BackendStatus, SystemInfo, ThemeMode } from "../types";
 
 const DEFAULT_PREFERENCES: AppPreferences = {
@@ -60,6 +61,12 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
 
       const normalizedTheme: ThemeMode =
         theme === "light" || theme === "dark" || theme === "system" ? theme : "system";
+
+      if (preferences.default_threads > 0) {
+        useCompressStore.getState().setThreads(preferences.default_threads);
+      } else if (systemInfo?.cpu_count) {
+        useCompressStore.getState().setThreads(Math.min(32, systemInfo.cpu_count));
+      }
 
       set({
         language,

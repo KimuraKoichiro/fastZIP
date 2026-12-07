@@ -4,6 +4,7 @@ import { Eye, EyeSlash, FolderOpen, ShieldCheck, X } from "@phosphor-icons/react
 import { useSettingsStore } from "../../state/settingsStore";
 import { useI18n } from "../../hooks/useI18n";
 import { tauriInvoke } from "../../lib/tauri";
+import Switch from "../Switch";
 import type { FilenameEncoding, OverwriteMode } from "../../types";
 
 export interface ExtractDialogConfig {
@@ -82,13 +83,13 @@ export default function ExtractModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4"
       onClick={onClose}
     >
       <form
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg bg-surface border border-line-strong rounded-xl shadow-modal p-5 space-y-4"
+        className="w-full max-w-lg bg-surface border border-line-strong rounded-lg shadow-modal p-5 space-y-4 panel-machined"
       >
         <div className="flex items-center justify-between">
           <div>
@@ -110,15 +111,10 @@ export default function ExtractModal({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <label className="text-xs font-medium text-ink-secondary">{t("Output Folder")}</label>
-            <label className="inline-flex items-center gap-1.5 text-xs text-ink-secondary cursor-pointer">
-              <input
-                type="checkbox"
-                checked={smartExtract}
-                onChange={(e) => setSmartExtract(e.target.checked)}
-                className="rounded accent-sky-500"
-              />
+            <div className="inline-flex items-center gap-2 text-xs text-ink-secondary">
               <span>{t("Smart Extract")}</span>
-            </label>
+              <Switch checked={smartExtract} onChange={setSmartExtract} ariaLabel={t("Smart Extract")} />
+            </div>
           </div>
           <div className="flex gap-2">
             <input
@@ -206,28 +202,28 @@ export default function ExtractModal({
         </div>
 
         {/* Toggles */}
-        <div className="space-y-2 pt-1">
-          <label className="flex items-center gap-2 text-xs text-ink-primary cursor-pointer">
-            <input
-              type="checkbox"
-              checked={keepPaths}
-              onChange={(e) => setKeepPaths(e.target.checked)}
-              className="rounded accent-sky-500"
-            />
+        <div className="space-y-2.5 pt-1 border-t border-line-subtle">
+          <div className="flex items-center justify-between text-xs text-ink-primary pt-1">
             <span>{t("Keep Folder Structure")}</span>
-          </label>
+            <Switch
+              checked={keepPaths}
+              onChange={setKeepPaths}
+              ariaLabel={t("Keep Folder Structure")}
+            />
+          </div>
 
           {systemInfo?.amsi_available && (
-            <label className="flex items-center gap-2 text-xs text-ink-primary cursor-pointer">
-              <input
-                type="checkbox"
+            <div className="flex items-center justify-between text-xs text-ink-primary">
+              <span className="inline-flex items-center gap-1.5">
+                <ShieldCheck size={14} className="text-emerald-500 shrink-0" />
+                <span>{t("AMSI Malware Scan")}</span>
+              </span>
+              <Switch
                 checked={scanFiles}
-                onChange={(e) => setScanFiles(e.target.checked)}
-                className="rounded accent-sky-500"
+                onChange={setScanFiles}
+                ariaLabel={t("AMSI Malware Scan")}
               />
-              <ShieldCheck size={14} className="text-emerald-500 shrink-0" />
-              <span>{t("AMSI Malware Scan")}</span>
-            </label>
+            </div>
           )}
         </div>
 
@@ -235,14 +231,14 @@ export default function ExtractModal({
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-2 rounded-lg border border-line-subtle text-xs font-medium text-ink-secondary hover:bg-hover transition-colors"
+            className="px-3.5 py-2 rounded-md border border-line-subtle text-xs font-medium text-ink-secondary hover:bg-hover transition-colors"
           >
             {t("Cancel")}
           </button>
           <button
             type="submit"
             disabled={!outputDir.trim()}
-            className="px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-xs font-medium disabled:opacity-50 transition-colors active:scale-[0.98]"
+            className="px-4 py-2 rounded-md bg-accent hover:bg-accent-hover text-white text-xs font-medium disabled:opacity-50 transition-colors active:scale-[0.98]"
           >
             {t("Extract Now")}
           </button>

@@ -4,36 +4,40 @@
 
 :root,
 html.light {
-  --surface-canvas: #f2f4f7;
-  --surface-base: #ffffff;
-  --surface-elevated: #f8fafc;
-  --surface-hover: #eef2f6;
-  --border-subtle: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --accent: #0284c7;
-  --accent-hover: #0369a1;
-  --accent-soft: rgba(2, 132, 199, 0.11);
-  --accent-fg: #0369a1;
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
+  --surface-canvas: #f3f3f1;
+  --surface-base: #fafaf9;
+  --surface-elevated: #ebebea;
+  --surface-hover: #e2e2df;
+  --border-subtle: rgba(24, 24, 27, 0.10);
+  --border-strong: rgba(24, 24, 27, 0.20);
+  --accent: #dc4415;
+  --accent-hover: #c23910;
+  --accent-soft: rgba(220, 68, 21, 0.11);
+  --accent-fg: #c23910;
+  --text-primary: #141416;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
+  --grid-dot: rgba(24, 24, 27, 0.12);
+  --panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.8);
   color-scheme: light;
 }
 
 html.dark {
-  --surface-canvas: #0b0e14;
-  --surface-base: #11161f;
-  --surface-elevated: #171d28;
-  --surface-hover: #1e2634;
-  --border-subtle: #222b3a;
-  --border-strong: #323f54;
-  --accent: #0ea5e9;
-  --accent-hover: #38bdf8;
-  --accent-soft: rgba(14, 165, 233, 0.14);
-  --accent-fg: #38bdf8;
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --surface-canvas: #0c0c0e;
+  --surface-base: #131316;
+  --surface-elevated: #1a1a1f;
+  --surface-hover: #232329;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --accent: #f05323;
+  --accent-hover: #ff693b;
+  --accent-soft: rgba(240, 83, 35, 0.14);
+  --accent-fg: #ff7a52;
+  --text-primary: #f4f4f6;
+  --text-secondary: #a1a1aa;
+  --text-muted: #71717a;
+  --grid-dot: rgba(255, 255, 255, 0.08);
+  --panel-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   color-scheme: dark;
 }
 
@@ -45,6 +49,7 @@ html.dark {
     overflow: hidden;
     background-color: var(--surface-canvas);
     color: var(--text-primary);
+    font-family: "Geist Variable", "Segoe UI Variable", "Microsoft YaHei UI", system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -52,13 +57,28 @@ html.dark {
   * {
     border-color: var(--border-subtle);
   }
+
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="range"] {
+    accent-color: var(--accent);
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Clean desktop scrollbars */
+.stage-dot-grid {
+  background-image: radial-gradient(circle at 1px 1px, var(--grid-dot) 1px, transparent 0);
+  background-size: 20px 20px;
+}
+
+.panel-machined {
+  box-shadow: var(--panel-highlight), 0 1px 2px rgba(0, 0, 0, 0.10);
+}
+
+/* Precision neutral scrollbars */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -69,14 +89,14 @@ html.dark {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.28);
+  background: rgba(120, 120, 128, 0.30);
   border-radius: 9999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.48);
+  background: rgba(120, 120, 128, 0.50);
   border: 2px solid transparent;
   background-clip: content-box;
 }

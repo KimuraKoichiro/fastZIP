@@ -42,16 +42,16 @@ export default function FileIcon({
     return <FilePdf size={size} weight="duotone" className="text-rose-500 shrink-0" />;
   }
   if (CODE_EXTS.has(ext)) {
-    return <FileCode size={size} weight="duotone" className="text-sky-500 shrink-0" />;
+    return <FileCode size={size} weight="duotone" className="text-cyan-600 dark:text-cyan-400 shrink-0" />;
   }
   if (IMG_EXTS.has(ext)) {
-    return <FileImage size={size} weight="duotone" className="text-emerald-500 shrink-0" />;
+    return <FileImage size={size} weight="duotone" className="text-emerald-600 dark:text-emerald-400 shrink-0" />;
   }
   if (AUDIO_EXTS.has(ext)) {
-    return <FileAudio size={size} weight="duotone" className="text-indigo-400 shrink-0" />;
+    return <FileAudio size={size} weight="duotone" className="text-teal-500 shrink-0" />;
   }
   if (VIDEO_EXTS.has(ext)) {
-    return <FileVideo size={size} weight="duotone" className="text-orange-400 shrink-0" />;
+    return <FileVideo size={size} weight="duotone" className="text-orange-500 shrink-0" />;
   }
   if (TEXT_EXTS.has(ext)) {
     return <FileText size={size} weight="duotone" className="text-ink-secondary shrink-0" />;

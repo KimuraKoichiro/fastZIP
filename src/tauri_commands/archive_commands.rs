@@ -66,6 +66,8 @@ pub struct SystemInfo {
     pub version: String,
     pub sfx_available: bool,
     pub amsi_available: bool,
+    #[serde(default)]
+    pub engine_features: Vec<String>,
 }
 
 #[tauri::command]
@@ -79,6 +81,15 @@ pub fn get_system_info(state: State<'_, AppState>) -> SystemInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         sfx_available: state.service.is_sfx_available(),
         amsi_available: cfg!(target_os = "windows"),
+        engine_features: vec![
+            "mmap".to_string(),
+            "libdeflate".to_string(),
+            "zstd-mt".to_string(),
+            "lzma2-mt".to_string(),
+            "blake3-rayon".to_string(),
+            "parallel-gzip".to_string(),
+            "parallel-bzip2".to_string(),
+        ],
     }
 }
 
@@ -227,6 +238,8 @@ pub struct ExtractRequest {
     pub selected_entries: Option<Vec<PathBuf>>,
     #[serde(default)]
     pub smart_extract: bool,
+    #[serde(default)]
+    pub known_total_bytes: Option<u64>,
 }
 
 #[tauri::command]
@@ -242,13 +255,35 @@ pub fn start_extract(
     thread::spawn(move || {
         let started = Instant::now();
 
-        let listed_entries = service
-            .list_archive_with_password_and_encoding(
-                &request.path,
-                request.password.as_deref(),
-                request.filename_encoding,
-            )
-            .ok();
+        let detected_format = crate::archive::ArchiveFormat::detect(&request.path).ok();
+        let has_selection = request
+            .selected_entries
+            .as_ref()
+            .is_some_and(|s| !s.is_empty());
+        let needs_smart_dir = request
+            .output_dir
+            .as_ref()
+            .is_none_or(|d| d.as_os_str().is_empty())
+            && request.smart_extract;
+        let is_fast_central_dir = matches!(
+            detected_format,
+            Some(crate::archive::ArchiveFormat::Zip | crate::archive::ArchiveFormat::SevenZip)
+        );
+        let should_prelist = has_selection
+            || needs_smart_dir
+            || (request.known_total_bytes.is_none() && is_fast_central_dir);
+
+        let listed_entries = if should_prelist {
+            service
+                .list_archive_with_password_and_encoding(
+                    &request.path,
+                    request.password.as_deref(),
+                    request.filename_encoding,
+                )
+                .ok()
+        } else {
+            None
+        };
 
         let plan = match (&listed_entries, &request.selected_entries) {
             (Some(entries), Some(selected)) if !selected.is_empty() => {
@@ -282,6 +317,7 @@ pub fn start_extract(
                     .sum::<u64>()
             })
             .filter(|&sum| sum > 0)
+            .or(request.known_total_bytes.filter(|&v| v > 0))
             .unwrap_or_else(|| {
                 std::fs::metadata(&request.path)
                     .map(|m| m.len())

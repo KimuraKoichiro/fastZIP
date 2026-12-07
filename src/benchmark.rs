@@ -189,9 +189,33 @@ fn benchmark_cases() -> Vec<(CompressionFormat, &'static str, DataKind, Compress
     cases
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct BenchmarkConfig {
+    pub thread_count: u32,
+    pub payload_bytes: usize,
+}
+
+impl Default for BenchmarkConfig {
+    fn default() -> Self {
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(4)
+            .clamp(1, 32);
+        Self {
+            thread_count: threads,
+            payload_bytes: 4 * 1024 * 1024,
+        }
+    }
+}
+
 /// Run a full benchmark suite across all format/level combinations.
 pub fn run_benchmark(out_dir: &Path) -> Result<Vec<BenchmarkEntry>> {
-    run_benchmark_with_progress(Some(out_dir), &mut |_, _, _| {}, &mut || false)
+    run_benchmark_with_config(
+        Some(out_dir),
+        BenchmarkConfig::default(),
+        &mut |_, _, _| {},
+        &mut || false,
+    )
 }
 
 /// Run the benchmark suite with streaming progress and cancellation support.
@@ -205,13 +229,29 @@ where
     F: FnMut(usize, usize, &BenchmarkEntry),
     C: FnMut() -> bool,
 {
+    run_benchmark_with_config(out_dir, BenchmarkConfig::default(), progress, should_cancel)
+}
+
+/// Run the benchmark suite with explicit thread count and payload size configuration.
+pub fn run_benchmark_with_config<F, C>(
+    out_dir: Option<&Path>,
+    config: BenchmarkConfig,
+    progress: &mut F,
+    should_cancel: &mut C,
+) -> Result<Vec<BenchmarkEntry>>
+where
+    F: FnMut(usize, usize, &BenchmarkEntry),
+    C: FnMut() -> bool,
+{
     let service = ArchiveService::new();
     let cases = benchmark_cases();
     let total = cases.len();
     let mut results = Vec::with_capacity(total);
 
-    let compressible = generate_compressible_data(1024 * 1024); // 1 MB
-    let incompressible = generate_incompressible_data(1024 * 1024); // 1 MB
+    let payload_size = config.payload_bytes.clamp(64 * 1024, 64 * 1024 * 1024);
+    let thread_count = config.thread_count.clamp(1, 32);
+    let compressible = generate_compressible_data(payload_size);
+    let incompressible = generate_incompressible_data(payload_size);
 
     let temp_dir = tempfile::tempdir().context("Failed to create benchmark temp dir")?;
     let comp_src = temp_dir.path().join("compressible.dat");
@@ -248,7 +288,7 @@ where
             format,
             level,
             zip_method: ZipCompressionMethod::Deflate,
-            thread_count: 1,
+            thread_count,
             password: None,
             encrypt_file_names: false,
             split_volume_size: None,

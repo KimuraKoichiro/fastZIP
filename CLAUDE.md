@@ -56,15 +56,17 @@ FastZIP is an archive extraction/compression tool with a Tauri v2 GUI (React + T
 ### Frontend (`frontend/src/`)
 
 - **Pages**: Explorer (`ExplorerPage`), Compress (`CompressPage`), Files (`FileManagerPage`), Tasks (`TasksPage`), Benchmark (`BenchmarkPage`), Logs (`LogsPage`), Settings (`SettingsPage`)
-- **Components**: Layout, SideNav, TitleBar (custom frameless chrome, `data-tauri-drag-region`, window controls, theme cycle, `Ctrl+K` trigger), StatusBar, CommandPalette, DragDropOverlay, Toast, UpdateDialog, I18nProvider, FileIcon, HashModal, plus `components/explorer/` (`ExtractModal`, `PasswordPromptModal`, `PreviewDrawer`)
+- **Components**: Layout (zero left sidebar), TitleBar (integrated 48px command & top navigation rail, `data-tauri-drag-region`, window controls, theme cycle, `Ctrl+K` trigger), Switch, StatusBar, CommandPalette, DragDropOverlay, Toast, UpdateDialog, I18nProvider, FileIcon, HashModal, plus `components/explorer/` (`ExtractModal`, `PasswordPromptModal`, `PreviewDrawer`)
 - **State**: Zustand stores — `uiStore`, `settingsStore`, `taskStore`, `logStore`, `explorerStore`, `compressStore`
 - **Hooks**: `useTauriEvent`, `useI18n`, `useTheme`, `useGlobalTaskEvents`, `useGlobalDragDrop`, `useKeyboardShortcuts`
 - **i18n**: Translations loaded at startup via `get_translations` command, cached in React Context (all 12 locales including `zh-CN`)
 
 ### Archive pipeline (`src/archive/`)
 
-- **`mod.rs`** — Core types with serde Serialize/Deserialize: `ArchiveFormat`, `BackendKind`, `ArchiveEntry`, `ExtractOptions`, `ExtractionReport`, `CompressionOptions`, `CompressionReport`, etc. Also contains extraction/compression logic (zip, tar, gz, bz2, xz, 7z, split volumes).
-- **`native.rs`** — `NativeBackend` struct. Routes format detection, handles split-volume archive joining.
+- **`mod.rs`** — Core types, zero-copy `mmap` + `libdeflater` SIMD parallel ZIP extract/compress pipelines, 7z multi-block extraction, and exclusions.
+- **`parallel_stream.rs`** — `ParallelGzipWriter` (`pigz`-style single-member RFC 1952 GZIP) and `ParallelBzip2Writer` (`pbzip2`-style multi-stream BZip2).
+- **`split_reader.rs`** — Zero-copy `SplitVolumeReader` (`Read + Seek`) over `*.001..NNN` split volumes.
+- **`native.rs`** — `NativeBackend` struct, buffered `ArchiveInputReader`, `MultiGzDecoder` / `MultiBzDecoder` stream reading.
 - **`rar.rs`** — `RarBackend`. RAR support via external `unrar.exe`/`rar.exe`. Discovery checks `FASTZIP_RAR_TOOL` env var, PATH, and WinRAR install paths.
 - **`service.rs`** — `ArchiveService` facade. Routes by `ArchiveFormat` (RAR → RarBackend, everything else → NativeBackend).
 
@@ -86,7 +88,7 @@ RAR is isolated from the native Rust pipeline. The backend shells out to `unrar.
 
 ## Dependencies
 
-- **Compression**: `zip` (aes-crypto, bzip2, deflate, zstd, xz, lzma, deflate64), `flate2` (zlib-rs), `libdeflater`, `bzip2`, `xz2` (mt), `tar`, `sevenz-rust2` (7z r/w)
+- **Compression & Perf**: `zip` (aes-crypto, bzip2, deflate, zstd, xz, lzma, deflate64), `flate2` (zlib-rs), `libdeflater`, `bzip2`, `xz2` (mt), `tar`, `sevenz-rust2` (7z r/w), `memmap2`, `rayon`, `blake3` (`rayon`), `crc32fast`, `sha2`
 - **GUI**: Tauri v2, `tauri-plugin-dialog`, `tauri-plugin-shell`
 - **CLI**: `clap` 4.5 with derive
 - **Frontend**: React 18, Zustand 5, Tailwind CSS 3, Vite 6

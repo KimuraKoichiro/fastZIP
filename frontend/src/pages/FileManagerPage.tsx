@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowLeft,
   ArrowRight,
@@ -24,6 +25,7 @@ import { useTaskStore } from "../state/taskStore";
 import { useUIStore } from "../state/uiStore";
 import { useExplorerStore } from "../state/explorerStore";
 import { useCompressStore } from "../state/compressStore";
+import { useSettingsStore } from "../state/settingsStore";
 import { useI18n } from "../hooks/useI18n";
 import { tauriInvoke } from "../lib/tauri";
 import { basename, dirname, formatBytes, formatDate, joinPath } from "../lib/format";
@@ -31,11 +33,14 @@ import FileIcon from "../components/FileIcon";
 import HashModal from "../components/HashModal";
 import type { FileInfo, QuickPlace } from "../types";
 
+const FILE_ROW_HEIGHT = 36;
+
 export default function FileManagerPage() {
   const { t } = useI18n();
   const addTask = useTaskStore((s) => s.addTask);
   const addToast = useUIStore((s) => s.addToast);
   const setPage = useUIStore((s) => s.setPage);
+  const systemInfo = useSettingsStore((s) => s.systemInfo);
 
   const [places, setPlaces] = useState<QuickPlace[]>([]);
   const [currentDir, setCurrentDir] = useState("");
@@ -49,6 +54,8 @@ export default function FileManagerPage() {
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState("");
   const [hashTarget, setHashTarget] = useState<string | null>(null);
+
+  const tableScrollRef = useRef<HTMLDivElement>(null);
 
   const loadDir = async (path: string, recordHistory = true) => {
     setLoading(true);
@@ -128,6 +135,30 @@ export default function FileManagerPage() {
     });
   }, [files, showHidden, filter]);
 
+  const rowVirtualizer = useVirtualizer({
+    count: visibleFiles.length,
+    getScrollElement: () => tableScrollRef.current,
+    estimateSize: () => FILE_ROW_HEIGHT,
+    overscan: 16,
+  });
+
+  const pathSegments = useMemo(() => {
+    if (!currentDir) return [];
+    const normalized = currentDir.replace(/[\\/]+$/, "");
+    if (!normalized) return [];
+    const parts = normalized.split(/[\\/]/).filter(Boolean);
+    const items: { label: string; fullPath: string }[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const label = i === 0 && parts[0].endsWith(":") ? `${parts[0]}\\` : parts[i];
+      const fullPath =
+        i === 0 && parts[0].endsWith(":")
+          ? `${parts[0]}\\`
+          : parts.slice(0, i + 1).join(currentDir.includes("\\") ? "\\" : "/");
+      items.push({ label, fullPath });
+    }
+    return items;
+  }, [currentDir]);
+
   const allVisibleSelected =
     visibleFiles.length > 0 && visibleFiles.every((f) => selected.has(f.path));
 
@@ -178,7 +209,7 @@ export default function FileManagerPage() {
           format: "zip",
           level: "normal",
           zip_method: "deflate",
-          thread_count: 4,
+          thread_count: Math.max(1, systemInfo?.cpu_count ?? 8),
           password: null,
           encrypt_file_names: false,
           split_volume_size: null,
@@ -222,9 +253,9 @@ export default function FileManagerPage() {
 
   return (
     <div className="flex-1 min-h-0 flex overflow-hidden">
-      {/* Quick Places Rail */}
-      <aside className="w-44 shrink-0 bg-surface border-r border-line-subtle p-2.5 overflow-y-auto hidden md:block">
-        <div className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+      {/* Slim Quick Places Rail */}
+      <aside className="w-44 shrink-0 bg-surface border-r border-line-subtle p-2 overflow-y-auto hidden md:block">
+        <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-ink-muted">
           {t("Quick Places")}
         </div>
         <div className="space-y-0.5 mt-1">
@@ -235,12 +266,15 @@ export default function FileManagerPage() {
                 key={p.path}
                 type="button"
                 onClick={() => loadDir(p.path)}
-                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs transition-colors ${
+                className={`relative w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs transition-colors ${
                   active
-                    ? "bg-accent-soft text-accent-fg font-medium"
+                    ? "bg-accent-soft text-accent-fg font-semibold"
                     : "text-ink-secondary hover:text-ink-primary hover:bg-hover"
                 }`}
               >
+                {active && (
+                  <span className="absolute left-0 top-1 bottom-1 w-[2px] rounded-full bg-accent" />
+                )}
                 {placeIcon(p.kind)}
                 <span className="truncate">{t(p.label)}</span>
               </button>
@@ -252,14 +286,14 @@ export default function FileManagerPage() {
       {/* Main Directory View */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-canvas">
         {/* Top Navigation Bar */}
-        <div className="bg-surface border-b border-line-subtle px-4 py-2.5 flex flex-wrap items-center gap-2 shrink-0">
+        <div className="bg-surface border-b border-line-subtle px-4 py-2 flex flex-wrap items-center gap-2 shrink-0">
           <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={goBack}
               disabled={historyIdx <= 0}
               title={t("Back")}
-              className="p-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-ink-secondary disabled:opacity-40"
+              className="p-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-ink-secondary disabled:opacity-40"
             >
               <ArrowLeft size={14} weight="bold" />
             </button>
@@ -268,7 +302,7 @@ export default function FileManagerPage() {
               onClick={goForward}
               disabled={historyIdx >= history.length - 1}
               title={t("Forward")}
-              className="p-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-ink-secondary disabled:opacity-40"
+              className="p-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-ink-secondary disabled:opacity-40"
             >
               <ArrowRight size={14} weight="bold" />
             </button>
@@ -277,7 +311,7 @@ export default function FileManagerPage() {
               onClick={goUp}
               disabled={!currentDir || dirname(currentDir) === currentDir}
               title={t("Up")}
-              className="p-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-ink-secondary disabled:opacity-40"
+              className="p-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-ink-secondary disabled:opacity-40"
             >
               <ArrowUp size={14} weight="bold" />
             </button>
@@ -285,13 +319,13 @@ export default function FileManagerPage() {
               type="button"
               onClick={() => currentDir && loadDir(currentDir, false)}
               title={t("Refresh")}
-              className="p-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-ink-secondary"
+              className="p-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-ink-secondary"
             >
               <ArrowsClockwise size={14} className={loading ? "animate-spin" : ""} />
             </button>
           </div>
 
-          {/* Path Bar */}
+          {/* Clickable Segmented Breadcrumb Path Bar */}
           {editingPath ? (
             <form
               onSubmit={(e) => {
@@ -307,14 +341,39 @@ export default function FileManagerPage() {
                 value={pathDraft}
                 onChange={(e) => setPathDraft(e.target.value)}
                 onBlur={() => setEditingPath(false)}
-                className="w-full px-3 py-1.5 rounded-lg bg-elevated border border-accent text-xs font-mono text-ink-primary focus:outline-none"
+                className="w-full px-3 py-1 rounded-md bg-elevated border border-accent text-xs font-mono text-ink-primary focus:outline-none"
               />
             </form>
           ) : (
-            <div className="flex-1 min-w-[200px] flex items-center justify-between gap-2 px-3 py-1 rounded-lg bg-elevated border border-line-subtle">
-              <span className="text-xs font-mono text-ink-primary truncate" title={currentDir}>
-                {currentDir || "..."}
-              </span>
+            <div
+              onDoubleClick={() => {
+                setPathDraft(currentDir);
+                setEditingPath(true);
+              }}
+              className="flex-1 min-w-[200px] flex items-center justify-between gap-2 px-2.5 py-1 rounded-md bg-elevated border border-line-subtle overflow-hidden"
+            >
+              <div className="flex items-center gap-1 font-mono text-xs overflow-x-auto no-scrollbar">
+                {pathSegments.length === 0 ? (
+                  <span className="text-ink-muted">...</span>
+                ) : (
+                  pathSegments.map((seg, idx) => (
+                    <span key={seg.fullPath} className="inline-flex items-center gap-1 shrink-0">
+                      {idx > 0 && <span className="text-ink-muted">/</span>}
+                      <button
+                        type="button"
+                        onClick={() => loadDir(seg.fullPath)}
+                        className={`px-1 py-px rounded-sm hover:bg-hover transition-colors ${
+                          idx === pathSegments.length - 1
+                            ? "text-ink-primary font-semibold"
+                            : "text-ink-secondary"
+                        }`}
+                      >
+                        {seg.label}
+                      </button>
+                    </span>
+                  ))
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -340,7 +399,7 @@ export default function FileManagerPage() {
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
                 placeholder={t("Filter files...")}
-                className="w-36 sm:w-44 pl-7 pr-6 py-1.5 rounded-lg bg-elevated border border-line-subtle text-xs text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
+                className="w-36 sm:w-44 pl-7 pr-6 py-1 rounded-md bg-elevated border border-line-subtle text-xs text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
               />
               {filter && (
                 <button
@@ -357,19 +416,19 @@ export default function FileManagerPage() {
               type="button"
               onClick={() => setShowHidden((v) => !v)}
               title={t("Show hidden")}
-              className={`p-1.5 rounded-lg border text-xs transition-colors ${
+              className={`p-1.5 rounded-md border text-xs transition-colors ${
                 showHidden
                   ? "border-accent bg-accent-soft text-accent-fg"
                   : "border-line-subtle bg-elevated text-ink-secondary hover:text-ink-primary"
               }`}
             >
-              {showHidden ? <Eye size={15} /> : <EyeSlash size={15} />}
+              {showHidden ? <Eye size={14} /> : <EyeSlash size={14} />}
             </button>
 
             <button
               type="button"
               onClick={browseDir}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-xs font-medium text-ink-primary"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-xs font-medium text-ink-primary"
             >
               <FolderOpen size={14} />
               <span>{t("Open Folder")}</span>
@@ -377,53 +436,67 @@ export default function FileManagerPage() {
           </div>
         </div>
 
-        {/* File Table */}
-        <div className="flex-1 min-h-0 overflow-auto">
+        {/* Virtualized File Table */}
+        <div className="flex-1 min-h-0 flex flex-col">
           {visibleFiles.length === 0 ? (
             <div className="p-12 text-center text-xs text-ink-muted">
               {loading ? "Loading..." : t("Empty folder")}
             </div>
           ) : (
-            <table className="w-full text-xs border-collapse">
-              <thead className="sticky top-0 z-10 bg-elevated border-b border-line-subtle text-ink-secondary">
-                <tr>
-                  <th className="w-9 px-3 py-2 text-center">
-                    <input
-                      type="checkbox"
-                      checked={allVisibleSelected}
-                      onChange={toggleSelectAll}
-                      className="rounded accent-sky-500"
-                    />
-                  </th>
-                  <th className="px-3 py-2 text-left font-medium">{t("Name")}</th>
-                  <th className="w-28 px-3 py-2 text-right font-medium">{t("Size")}</th>
-                  <th className="w-40 px-3 py-2 text-right font-medium hidden sm:table-cell">
-                    Modified
-                  </th>
-                  <th className="w-28 px-3 py-2 text-right font-medium" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line-subtle bg-surface">
-                {visibleFiles.map((f) => {
-                  const checked = selected.has(f.path);
-                  return (
-                    <tr
-                      key={f.path}
-                      onDoubleClick={() => openEntry(f)}
-                      className={`group transition-colors cursor-default ${
-                        checked ? "bg-accent-soft/40" : "hover:bg-hover"
-                      }`}
-                    >
-                      <td className="px-3 py-1.5 text-center">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleSelect(f.path)}
-                          className="rounded accent-sky-500"
-                        />
-                      </td>
-                      <td className="px-3 py-1.5">
-                        <div className="flex items-center gap-2 min-w-0">
+            <>
+              <div className="grid grid-cols-[36px_minmax(0,1fr)_96px_150px_84px] items-center bg-elevated border-b border-line-subtle text-ink-secondary text-[11px] font-medium px-2 h-8 shrink-0">
+                <div className="flex items-center justify-center">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={toggleSelectAll}
+                    className="rounded-sm"
+                  />
+                </div>
+                <div className="px-2">{t("Name")}</div>
+                <div className="px-2 text-right">{t("Size")}</div>
+                <div className="px-2 text-right hidden sm:block">Modified</div>
+                <div />
+              </div>
+
+              <div ref={tableScrollRef} className="flex-1 min-h-0 overflow-auto bg-surface">
+                <div
+                  style={{
+                    height: `${rowVirtualizer.getTotalSize()}px`,
+                    width: "100%",
+                    position: "relative",
+                  }}
+                >
+                  {rowVirtualizer.getVirtualItems().map((vRow) => {
+                    const f = visibleFiles[vRow.index];
+                    if (!f) return null;
+                    const checked = selected.has(f.path);
+                    return (
+                      <div
+                        key={f.path}
+                        onDoubleClick={() => openEntry(f)}
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          left: 0,
+                          width: "100%",
+                          height: `${vRow.size}px`,
+                          transform: `translateY(${vRow.start}px)`,
+                        }}
+                        className={`group grid grid-cols-[36px_minmax(0,1fr)_96px_150px_84px] items-center px-2 border-b border-line-subtle text-xs transition-colors cursor-default ${
+                          checked ? "bg-accent-soft/45" : "hover:bg-hover"
+                        }`}
+                      >
+                        <div className="flex items-center justify-center">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleSelect(f.path)}
+                            className="rounded-sm"
+                          />
+                        </div>
+
+                        <div className="px-2 min-w-0 flex items-center gap-2">
                           <FileIcon name={f.name} isDir={f.is_dir} size={15} />
                           <button
                             type="button"
@@ -437,26 +510,27 @@ export default function FileManagerPage() {
                             {f.name}
                           </button>
                           {f.is_archive && (
-                            <span className="px-1.5 py-0.5 rounded bg-accent-soft text-accent-fg text-[10px] font-medium shrink-0">
-                              Archive
+                            <span className="px-1.5 py-0.5 rounded-sm bg-accent-soft text-accent-fg font-mono text-[10px] font-medium shrink-0">
+                              ARCHIVE
                             </span>
                           )}
                         </div>
-                      </td>
-                      <td className="px-3 py-1.5 text-right font-mono text-ink-secondary tabular-nums">
-                        {f.is_dir ? "-" : formatBytes(f.size)}
-                      </td>
-                      <td className="px-3 py-1.5 text-right font-mono text-[11px] text-ink-muted tabular-nums hidden sm:table-cell">
-                        {formatDate(f.modified_secs)}
-                      </td>
-                      <td className="px-3 py-1.5 text-right">
-                        <div className="inline-flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+
+                        <div className="px-2 text-right font-mono text-ink-secondary tabular-nums truncate">
+                          {f.is_dir ? "-" : formatBytes(f.size)}
+                        </div>
+
+                        <div className="px-2 text-right font-mono text-[11px] text-ink-muted tabular-nums truncate hidden sm:block">
+                          {formatDate(f.modified_secs)}
+                        </div>
+
+                        <div className="px-2 flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                           {f.is_archive && (
                             <button
                               type="button"
                               onClick={() => openEntry(f)}
                               title={t("Explorer")}
-                              className="p-1 rounded text-accent-fg hover:bg-accent-soft"
+                              className="p-1 rounded-sm text-accent-fg hover:bg-accent-soft"
                             >
                               <FileArchive size={14} />
                             </button>
@@ -466,7 +540,7 @@ export default function FileManagerPage() {
                               type="button"
                               onClick={() => setHashTarget(f.path)}
                               title={t("Checksums")}
-                              className="p-1 rounded text-ink-secondary hover:text-ink-primary hover:bg-elevated"
+                              className="p-1 rounded-sm text-ink-secondary hover:text-ink-primary hover:bg-elevated"
                             >
                               <Fingerprint size={14} />
                             </button>
@@ -475,38 +549,38 @@ export default function FileManagerPage() {
                             type="button"
                             onClick={() => tauriInvoke("reveal_in_explorer", { path: f.path }).catch(() => {})}
                             title={t("Open Folder")}
-                            className="p-1 rounded text-ink-secondary hover:text-ink-primary hover:bg-elevated"
+                            className="p-1 rounded-sm text-ink-secondary hover:text-ink-primary hover:bg-elevated"
                           >
                             <FolderOpen size={14} />
                           </button>
                         </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
           )}
         </div>
 
         {/* Selection Action Bar */}
         {selected.size > 0 && (
           <div className="bg-surface border-t border-line-subtle px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-            <span className="text-ink-secondary tabular-nums">
+            <span className="font-mono text-ink-secondary tabular-nums">
               {selected.size} item(s) selected
             </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setSelected(new Set())}
-                className="px-2.5 py-1 rounded text-ink-muted hover:text-ink-primary"
+                className="px-2.5 py-1 rounded-md text-ink-muted hover:text-ink-primary"
               >
                 {t("Clear Selection")}
               </button>
               <button
                 type="button"
                 onClick={stageInCompressStudio}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-ink-primary font-medium"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-elevated hover:bg-hover border border-line-subtle text-ink-primary font-medium"
               >
                 <Package size={13} />
                 <span>{t("Compress Selected")}</span>
@@ -514,7 +588,7 @@ export default function FileManagerPage() {
               <button
                 type="button"
                 onClick={quickZipHere}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white font-medium"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-accent hover:bg-accent-hover text-white font-semibold"
               >
                 <FileArchive size={13} weight="bold" />
                 <span>{t("Quick ZIP Here")}</span>

@@ -1,16 +1,17 @@
 use std::env;
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use bzip2::read::BzDecoder;
-use flate2::read::GzDecoder;
+use bzip2::read::MultiBzDecoder;
+use flate2::read::MultiGzDecoder;
 use lz4_flex::frame::FrameDecoder as Lz4FrameDecoder;
 use xz2::read::XzDecoder;
 use zstd::stream::Decoder as ZstdDecoder;
 
+use super::split_reader::SplitVolumeReader;
 use super::{
     ArchiveEntry, ArchiveFormat, BackendKind, BackendStatus, CompressionOptions, CompressionReport,
     ExtractOptions, ExtractPathPlan, ExtractionReport, FilenameEncoding,
@@ -19,12 +20,36 @@ use super::{
     list_zip, split_volume_base_path, wim,
 };
 
+pub(crate) const ARCHIVE_IO_BUF_BYTES: usize = 512 * 1024;
+
+pub(crate) enum ArchiveInputReader {
+    Single(BufReader<File>),
+    Split(BufReader<SplitVolumeReader>),
+}
+
+impl Read for ArchiveInputReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Single(reader) => reader.read(buf),
+            Self::Split(reader) => reader.read(buf),
+        }
+    }
+}
+
+impl Seek for ArchiveInputReader {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::Single(reader) => reader.seek(pos),
+            Self::Split(reader) => reader.seek(pos),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct NativeBackend;
 
 pub(crate) struct ResolvedArchiveInput {
     pub(crate) physical_path: PathBuf,
-    pub(crate) logical_path: PathBuf,
     temporary: bool,
 }
 
@@ -75,37 +100,57 @@ impl NativeBackend {
         password: Option<&str>,
         encoding: FilenameEncoding,
     ) -> Result<Vec<ArchiveEntry>> {
-        let resolved = resolve_archive_input(path)?;
-        let result = match format {
-            ArchiveFormat::SevenZip => list_7z(&resolved.physical_path, password),
-            ArchiveFormat::Zip => list_zip(&resolved.physical_path, password, encoding),
-            ArchiveFormat::Tar => list_tar(open_archive(&resolved.physical_path)?),
+        match format {
+            ArchiveFormat::SevenZip => list_7z(path, password),
+            ArchiveFormat::Zip => list_zip(path, password, encoding),
+            ArchiveFormat::Tar => list_tar(open_archive_input_reader(path)?.0),
             ArchiveFormat::TarGz => {
-                list_tar(GzDecoder::new(open_archive(&resolved.physical_path)?))
+                list_tar(MultiGzDecoder::new(open_archive_input_reader(path)?.0))
             }
             ArchiveFormat::TarBz2 => {
-                list_tar(BzDecoder::new(open_archive(&resolved.physical_path)?))
+                list_tar(MultiBzDecoder::new(open_archive_input_reader(path)?.0))
             }
-            ArchiveFormat::TarXz => {
-                list_tar(XzDecoder::new(open_archive(&resolved.physical_path)?))
+            ArchiveFormat::TarXz => list_tar(XzDecoder::new(open_archive_input_reader(path)?.0)),
+            ArchiveFormat::Gz => {
+                let logical_path = logical_archive_input_path(path)?;
+                list_single_file(&logical_path, ".gz")
             }
-            ArchiveFormat::Gz => list_single_file(&resolved.logical_path, ".gz"),
-            ArchiveFormat::Bz2 => list_single_file(&resolved.logical_path, ".bz2"),
-            ArchiveFormat::Xz => list_single_file(&resolved.logical_path, ".xz"),
-            ArchiveFormat::Zst => list_single_file(&resolved.logical_path, ".zst"),
-            ArchiveFormat::Lz4 => list_single_file(&resolved.logical_path, ".lz4"),
+            ArchiveFormat::Bz2 => {
+                let logical_path = logical_archive_input_path(path)?;
+                list_single_file(&logical_path, ".bz2")
+            }
+            ArchiveFormat::Xz => {
+                let logical_path = logical_archive_input_path(path)?;
+                list_single_file(&logical_path, ".xz")
+            }
+            ArchiveFormat::Zst => {
+                let logical_path = logical_archive_input_path(path)?;
+                list_single_file(&logical_path, ".zst")
+            }
+            ArchiveFormat::Lz4 => {
+                let logical_path = logical_archive_input_path(path)?;
+                list_single_file(&logical_path, ".lz4")
+            }
             ArchiveFormat::TarZst => {
-                list_tar(ZstdDecoder::new(open_archive(&resolved.physical_path)?)?)
+                list_tar(ZstdDecoder::new(open_archive_input_reader(path)?.0)?)
             }
             ArchiveFormat::TarLz4 => {
-                list_tar(Lz4FrameDecoder::new(open_archive(&resolved.physical_path)?))
+                list_tar(Lz4FrameDecoder::new(open_archive_input_reader(path)?.0))
             }
             ArchiveFormat::Rar => bail!("RAR archives are handled by the RAR adapter"),
-            ArchiveFormat::Wim => wim::list_wim(&resolved.physical_path),
-            ArchiveFormat::Iso => iso::list_iso(&resolved.physical_path),
-        };
-        resolved.cleanup();
-        result
+            ArchiveFormat::Wim => {
+                let resolved = resolve_archive_input(path)?;
+                let res = wim::list_wim(&resolved.physical_path);
+                resolved.cleanup();
+                res
+            }
+            ArchiveFormat::Iso => {
+                let resolved = resolve_archive_input(path)?;
+                let res = iso::list_iso(&resolved.physical_path);
+                resolved.cleanup();
+                res
+            }
+        }
     }
 
     pub(crate) fn extract_archive_with_progress_and_cancel<F, C>(
@@ -121,127 +166,137 @@ impl NativeBackend {
         F: FnMut(u64),
         C: FnMut() -> bool,
     {
-        let resolved = resolve_archive_input(path)?;
-        let result = match format {
-            ArchiveFormat::SevenZip => extract_7z(
-                &resolved.physical_path,
-                options,
-                plan,
-                progress,
-                should_cancel,
-            ),
-            ArchiveFormat::Zip => extract_zip(
-                &resolved.physical_path,
-                options,
-                plan,
-                progress,
-                should_cancel,
-            ),
+        match format {
+            ArchiveFormat::SevenZip => extract_7z(path, options, plan, progress, should_cancel),
+            ArchiveFormat::Zip => extract_zip(path, options, plan, progress, should_cancel),
             ArchiveFormat::Tar => extract_tar(
-                open_archive(&resolved.physical_path)?,
+                open_archive_input_reader(path)?.0,
                 options,
                 plan,
                 progress,
                 should_cancel,
             ),
             ArchiveFormat::TarGz => extract_tar(
-                GzDecoder::new(open_archive(&resolved.physical_path)?),
+                MultiGzDecoder::new(open_archive_input_reader(path)?.0),
                 options,
                 plan,
                 progress,
                 should_cancel,
             ),
             ArchiveFormat::TarBz2 => extract_tar(
-                BzDecoder::new(open_archive(&resolved.physical_path)?),
+                MultiBzDecoder::new(open_archive_input_reader(path)?.0),
                 options,
                 plan,
                 progress,
                 should_cancel,
             ),
             ArchiveFormat::TarXz => extract_tar(
-                XzDecoder::new(open_archive(&resolved.physical_path)?),
+                XzDecoder::new(open_archive_input_reader(path)?.0),
                 options,
                 plan,
                 progress,
                 should_cancel,
             ),
-            ArchiveFormat::Gz => extract_single_file(
-                GzDecoder::new(open_archive(&resolved.physical_path)?),
-                &resolved.logical_path,
-                ".gz",
-                options,
-                plan,
-                progress,
-                should_cancel,
-            ),
-            ArchiveFormat::Bz2 => extract_single_file(
-                BzDecoder::new(open_archive(&resolved.physical_path)?),
-                &resolved.logical_path,
-                ".bz2",
-                options,
-                plan,
-                progress,
-                should_cancel,
-            ),
-            ArchiveFormat::Xz => extract_single_file(
-                XzDecoder::new(open_archive(&resolved.physical_path)?),
-                &resolved.logical_path,
-                ".xz",
-                options,
-                plan,
-                progress,
-                should_cancel,
-            ),
-            ArchiveFormat::Zst => extract_single_file(
-                ZstdDecoder::new(open_archive(&resolved.physical_path)?)?,
-                &resolved.logical_path,
-                ".zst",
-                options,
-                plan,
-                progress,
-                should_cancel,
-            ),
-            ArchiveFormat::Lz4 => extract_single_file(
-                Lz4FrameDecoder::new(open_archive(&resolved.physical_path)?),
-                &resolved.logical_path,
-                ".lz4",
-                options,
-                plan,
-                progress,
-                should_cancel,
-            ),
+            ArchiveFormat::Gz => {
+                let (reader, logical_path) = open_archive_input_reader(path)?;
+                extract_single_file(
+                    MultiGzDecoder::new(reader),
+                    &logical_path,
+                    ".gz",
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                )
+            }
+            ArchiveFormat::Bz2 => {
+                let (reader, logical_path) = open_archive_input_reader(path)?;
+                extract_single_file(
+                    MultiBzDecoder::new(reader),
+                    &logical_path,
+                    ".bz2",
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                )
+            }
+            ArchiveFormat::Xz => {
+                let (reader, logical_path) = open_archive_input_reader(path)?;
+                extract_single_file(
+                    XzDecoder::new(reader),
+                    &logical_path,
+                    ".xz",
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                )
+            }
+            ArchiveFormat::Zst => {
+                let (reader, logical_path) = open_archive_input_reader(path)?;
+                extract_single_file(
+                    ZstdDecoder::new(reader)?,
+                    &logical_path,
+                    ".zst",
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                )
+            }
+            ArchiveFormat::Lz4 => {
+                let (reader, logical_path) = open_archive_input_reader(path)?;
+                extract_single_file(
+                    Lz4FrameDecoder::new(reader),
+                    &logical_path,
+                    ".lz4",
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                )
+            }
             ArchiveFormat::TarZst => extract_tar(
-                ZstdDecoder::new(open_archive(&resolved.physical_path)?)?,
+                ZstdDecoder::new(open_archive_input_reader(path)?.0)?,
                 options,
                 plan,
                 progress,
                 should_cancel,
             ),
             ArchiveFormat::TarLz4 => extract_tar(
-                Lz4FrameDecoder::new(open_archive(&resolved.physical_path)?),
+                Lz4FrameDecoder::new(open_archive_input_reader(path)?.0),
                 options,
                 plan,
                 progress,
                 should_cancel,
             ),
             ArchiveFormat::Rar => bail!("RAR archives are handled by the RAR adapter"),
-            ArchiveFormat::Wim => wim::extract_wim(
-                &resolved.physical_path,
-                options,
-                plan,
-                progress,
-                should_cancel,
-            ),
-            ArchiveFormat::Iso => iso::extract_iso(
-                &resolved.physical_path,
-                options,
-                plan,
-                progress,
-                should_cancel,
-            ),
-        };
-        resolved.cleanup();
-        result
+            ArchiveFormat::Wim => {
+                let resolved = resolve_archive_input(path)?;
+                let res = wim::extract_wim(
+                    &resolved.physical_path,
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                );
+                resolved.cleanup();
+                res
+            }
+            ArchiveFormat::Iso => {
+                let resolved = resolve_archive_input(path)?;
+                let res = iso::extract_iso(
+                    &resolved.physical_path,
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                );
+                resolved.cleanup();
+                res
+            }
+        }
     }
 
     pub(crate) fn compress_with_options_and_exclusions_and_progress_and_cancel<F, C>(
@@ -295,11 +350,57 @@ pub(crate) fn open_archive(path: &Path) -> Result<File> {
     File::open(path).with_context(|| format!("Failed to open {}", path.display()))
 }
 
+pub(crate) fn open_archive_buffered(path: &Path) -> Result<BufReader<File>> {
+    Ok(BufReader::with_capacity(
+        ARCHIVE_IO_BUF_BYTES,
+        open_archive(path)?,
+    ))
+}
+
+pub(crate) fn logical_archive_input_path(path: &Path) -> Result<PathBuf> {
+    let Some((base_path, part_index, _width)) = split_volume_base_path(path) else {
+        return Ok(path.to_path_buf());
+    };
+    if part_index != 1 {
+        bail!(
+            "Open the first split volume (*.001) instead of {}",
+            path.display()
+        );
+    }
+    Ok(base_path)
+}
+
+pub(crate) fn open_archive_input_reader(path: &Path) -> Result<(ArchiveInputReader, PathBuf)> {
+    let Some((base_path, part_index, _width)) = split_volume_base_path(path) else {
+        return Ok((
+            ArchiveInputReader::Single(open_archive_buffered(path)?),
+            path.to_path_buf(),
+        ));
+    };
+
+    if part_index != 1 {
+        bail!(
+            "Open the first split volume (*.001) instead of {}",
+            path.display()
+        );
+    }
+
+    let volume_paths = collect_existing_split_volume_paths(&base_path)?;
+    if volume_paths.is_empty() {
+        bail!("No split archive volumes were found for {}", path.display());
+    }
+
+    let split_reader = SplitVolumeReader::open(volume_paths)?;
+    Ok((
+        ArchiveInputReader::Split(BufReader::with_capacity(ARCHIVE_IO_BUF_BYTES, split_reader)),
+        base_path,
+    ))
+}
+
 pub(crate) fn resolve_archive_input(path: &Path) -> Result<ResolvedArchiveInput> {
     let Some((base_path, part_index, _width)) = split_volume_base_path(path) else {
         return Ok(ResolvedArchiveInput {
             physical_path: path.to_path_buf(),
-            logical_path: path.to_path_buf(),
             temporary: false,
         });
     };
@@ -359,7 +460,6 @@ pub(crate) fn resolve_archive_input(path: &Path) -> Result<ResolvedArchiveInput>
 
     Ok(ResolvedArchiveInput {
         physical_path: temp_path,
-        logical_path: base_path,
         temporary: true,
     })
 }

@@ -7,7 +7,7 @@ license = "GPL-3.0"
 
 [dependencies]
 anyhow = "1.0"
-blake3 = "1.8"
+blake3 = { version = "1.8", features = ["rayon"] }
 bzip2 = "0.6"
 chardetng = "0.1"
 clap = { version = "4.5", features = ["derive"] }
@@ -16,6 +16,8 @@ encoding_rs = "0.8"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 libdeflater = "1.25.2"
 lz4_flex = "0.11"
+memmap2 = "0.9"
+rayon = "1.12"
 serde ={ version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [], optional = true }
@@ -45,6 +47,7 @@ default = ["gui"]
 gui = ["tauri"]
 
 [profile.release]
+opt-level = 3
 lto = "fat"
 strip = true
 codegen-units = 1
@@ -53,6 +56,15 @@ codegen-units = 1
 members = [".", "src-tauri"]
 
 [profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.libdeflater]
+opt-level = 3
+
+[profile.dev.package.blake3]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
 opt-level = 3
 
 [profile.dev.package.zip]

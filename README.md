@@ -8,14 +8,15 @@ A native Rust archive tool with GUI and CLI. Compress, extract, test, and benchm
 
 ## Features
 
-- **Archive Explorer & In-Memory Preview** — Browse virtual folder trees or flat entry lists, inspect text/code, images, and binary hex dumps without extracting to disk, and run selective or smart extraction
-- **Compression Studio** — 13 output formats (ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, TAR.ZST, TAR.LZ4, GZ, BZ2, XZ, ZST, LZ4) with 5 compression levels, exclusion patterns, presets, split volumes, and SFX `.exe`
-- **Archive testing** — stream through entries and verify CRC32 integrity without extracting
-- **Performance benchmark** — GUI & CLI benchmark suite measuring compression ratio and throughput across all formats and levels with CSV/JSON export
-- **Local File Manager & Hash Verifier** — Browse drives and quick places, compute SHA-256 / BLAKE3 / CRC32 in a single pass, and verify against expected digests
-- **Self-extracting archives** — wrap any archive into a standalone .exe (SFX)
+- **Archive Explorer & In-Memory Preview** — Browse virtual folder trees or flat entry lists in virtualized high-FPS tables, inspect text/code, images, and binary hex dumps without extracting to disk, and run selective or smart extraction
+- **High-Throughput Compression Engine** — Zero-copy `mmap` + `libdeflater` SIMD ZIP extraction/verification, multi-threaded Deflate ZIP & LZMA2 7z, `pigz`-style parallel GZIP (`tar.gz`/`gz`), `pbzip2`-style multi-stream BZip2 (`tar.bz2`/`bz2`), and `zstdmt` across all logical cores
+- **Zero-Sidebar Precision Workbench UI** — 48px integrated top command & navigation rail, Carbon Graphite Dark / Precision Alabaster Light themes, self-hosted Geist / Space Grotesk / JetBrains Mono variable fonts, and `Ctrl+K` Command Palette
+- **Archive testing** — multi-threaded `mmap` CRC32 integrity verification across entries without extracting
+- **Performance benchmark (Speed Lab)** — Compare All-Core vs. Single-Core (`1T`) throughput and compression ratio across codecs on 4/8/16 MB payloads with CSV/JSON export
+- **Local File Manager & Hash Verifier** — Browse drives and quick places, compute `SHA-256` / `BLAKE3` (`rayon`) / `CRC-32` concurrently in a single pass, and verify against expected digests
+- **Self-extracting archives** — wrap any archive into a standalone `.exe` (SFX)
 - **AMSI malware scanning** — optional Windows Antimalware Scan Interface integration for extracted files
-- **Split volumes** — create and read multi-volume archives (.zip, .7z)
+- **Split volumes** — create and zero-copy read multi-volume archives (`.zip`, `.7z`) without temp file concatenation
 - **Password protection** — AES-encrypted ZIP and 7z archives
 - **Codepage handling** — automatic encoding detection for non-UTF-8 filenames (Shift-JIS, GBK, EUC-KR, Windows-1251)
 - **Pipe support** — read/write archives from stdin/stdout (`-`)
@@ -160,19 +161,21 @@ The build produces three binaries in `target/release/`:
 ```
 src/
   archive/
-    mod.rs       — shared types, compression/extraction pipeline, exclusions
-    native.rs    — native Rust backend (ZIP, 7z, tar.*, gz, bz2, xz, zst, lz4)
-    preview.rs   — in-memory archive entry preview (text, image, hex)
-    rar.rs       — RAR adapter (external unrar.exe)
-    service.rs   — backend routing facade
-    sfx.rs       — self-extracting archive builder
-    test.rs      — archive integrity testing
-    iso.rs       — ISO 9660 reader/extractor
-    wim.rs       — WIM metadata reader
+    mod.rs          — shared types, mmap SIMD ZIP, compression/extraction pipeline, exclusions
+    native.rs       — native Rust backend (ZIP, 7z, tar.*, gz, bz2, xz, zst, lz4)
+    parallel_stream.rs — pigz-style parallel GZIP and pbzip2 multi-stream BZip2 writers
+    split_reader.rs — zero-copy Seek + Read adapter over split *.001..NNN volumes
+    preview.rs      — in-memory archive entry preview (text, image, hex)
+    rar.rs          — RAR adapter (external unrar.exe)
+    service.rs      — backend routing facade
+    sfx.rs          — self-extracting archive builder
+    test.rs         — parallel mmap archive integrity testing
+    iso.rs          — ISO 9660 reader/extractor
+    wim.rs          — WIM metadata reader
   tauri_commands/
     archive_commands.rs      — async inspect/list/test/preview/extract/compress + launch intent
-    benchmark_commands.rs    — streaming benchmark runner with cancellation
-    file_manager_commands.rs — directory browsing, quick places, stat_paths, shell reveal
+    benchmark_commands.rs    — streaming benchmark runner with thread/payload config & cancellation
+    file_manager_commands.rs — directory browsing, quick places, parallel stat_paths, shell reveal
     hash_commands.rs         — async single-pass SHA-256 / BLAKE3 / CRC32
     settings_commands.rs     — theme, language, presets, preferences, i18n catalogs
     update_commands.rs       — async GitHub release check
@@ -181,12 +184,12 @@ src/
     sfx-stub.rs     — SFX stub binary
   amsi.rs         — Windows AMSI integration
   benchmark.rs    — compression benchmark suite
-  hash.rs         — single-pass SHA-256 / BLAKE3 / CRC32
+  hash.rs         — mmap + Rayon BLAKE3 / concurrent SHA-256 / CRC32 checksums
   encoding.rs     — codepage detection and conversion
   localization.rs — 12-language localization
   settings.rs     — section-preserving INI settings, preferences & presets
 src-tauri/        — Tauri v2 desktop shell, launch arg parser & capabilities
-frontend/         — React 18 + TypeScript + Tailwind CSS + Zustand + Phosphor Icons
+frontend/         — React 18 + TS + Tailwind + TanStack Virtual + Zustand + @fontsource-variable fonts
 ```
 
 ## License

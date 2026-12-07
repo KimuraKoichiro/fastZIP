@@ -168,6 +168,10 @@ export function formatSupportsThreads(fmt: CompressionFormat): boolean {
   return (
     fmt === "zip" ||
     fmt === "seven_zip" ||
+    fmt === "tar_gz" ||
+    fmt === "gz" ||
+    fmt === "tar_bz2" ||
+    fmt === "bz2" ||
     fmt === "tar_xz" ||
     fmt === "xz" ||
     fmt === "zst" ||

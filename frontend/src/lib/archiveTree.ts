@@ -3,6 +3,7 @@ import type { ArchiveEntry } from "../types";
 export interface VirtualNode {
   name: string;
   fullPath: string;
+  searchKey: string;
   isDir: boolean;
   uncompressedSize: number;
   compressedSize: number;
@@ -13,6 +14,7 @@ export interface VirtualNode {
 
 export interface ArchiveTreeIndex {
   byFolder: Map<string, VirtualNode[]>;
+  flatNodes: VirtualNode[];
   totalFiles: number;
   totalDirs: number;
   totalUncompressed: number;
@@ -25,12 +27,15 @@ export function normalizeArchivePath(raw: string): string {
 
 export function buildArchiveTreeIndex(entries: ArchiveEntry[]): ArchiveTreeIndex {
   const folderChildrenMap = new Map<string, Map<string, VirtualNode>>();
+  const flatNodes: VirtualNode[] = [];
 
   const ensureFolder = (folderPath: string) => {
-    if (!folderChildrenMap.has(folderPath)) {
-      folderChildrenMap.set(folderPath, new Map());
+    let existing = folderChildrenMap.get(folderPath);
+    if (!existing) {
+      existing = new Map();
+      folderChildrenMap.set(folderPath, existing);
     }
-    return folderChildrenMap.get(folderPath)!;
+    return existing;
   };
 
   ensureFolder("");
@@ -47,13 +52,29 @@ export function buildArchiveTreeIndex(entries: ArchiveEntry[]): ArchiveTreeIndex
     const parts = norm.split("/").filter(Boolean);
     if (parts.length === 0) continue;
 
+    const lastPart = parts[parts.length - 1];
+    const uncomp = entry.uncompressed_size ?? 0;
+    const comp = entry.compressed_size ?? 0;
+
     if (entry.is_dir) {
       totalDirs += 1;
     } else {
       totalFiles += 1;
-      totalUncompressed += entry.uncompressed_size ?? 0;
-      totalCompressed += entry.compressed_size ?? 0;
+      totalUncompressed += uncomp;
+      totalCompressed += comp;
     }
+
+    flatNodes.push({
+      name: lastPart,
+      fullPath: norm,
+      searchKey: norm.toLowerCase(),
+      isDir: entry.is_dir,
+      uncompressedSize: uncomp,
+      compressedSize: comp,
+      hasSize: entry.uncompressed_size != null,
+      fileCount: entry.is_dir ? 0 : 1,
+      entry,
+    });
 
     // Ensure intermediate directory nodes exist
     let accum = "";
@@ -72,6 +93,7 @@ export function buildArchiveTreeIndex(entries: ArchiveEntry[]): ArchiveTreeIndex
           parentChildren.set(accum, {
             name: part,
             fullPath: accum,
+            searchKey: accum.toLowerCase(),
             isDir: true,
             uncompressedSize: 0,
             compressedSize: 0,
@@ -81,11 +103,10 @@ export function buildArchiveTreeIndex(entries: ArchiveEntry[]): ArchiveTreeIndex
           });
         }
       } else {
-        const uncomp = entry.uncompressed_size ?? 0;
-        const comp = entry.compressed_size ?? 0;
         parentChildren.set(accum, {
           name: part,
           fullPath: accum,
+          searchKey: accum.toLowerCase(),
           isDir: false,
           uncompressedSize: uncomp,
           compressedSize: comp,
@@ -143,6 +164,7 @@ export function buildArchiveTreeIndex(entries: ArchiveEntry[]): ArchiveTreeIndex
 
   return {
     byFolder,
+    flatNodes,
     totalFiles,
     totalDirs,
     totalUncompressed,
