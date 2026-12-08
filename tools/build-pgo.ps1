@@ -68,7 +68,7 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "PGO training test failed for $fmt" }
             $subExtract = Join-Path $extractDir $fmt
             New-Item -ItemType Directory -Force -Path $subExtract | Out-Null
-            & $cli extract $arc -o $subExtract --overwrite | Out-Null
+            & $cli extract $arc -o $subExtract --overwrite overwrite | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "PGO training extract failed for $fmt" }
         }
 
