@@ -2,6 +2,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -9,7 +10,7 @@ use flate2::read::MultiGzDecoder;
 use zstd::stream::Decoder as ZstdDecoder;
 
 use super::parallel_stream::{
-    ParallelLz4Reader, open_parallel_bzip2_reader, parallel_decode_threads,
+    ParallelLz4Reader, ParallelZstdReader, open_parallel_bzip2_reader, parallel_decode_threads,
 };
 use super::split_reader::SplitVolumeReader;
 use super::{
@@ -17,7 +18,7 @@ use super::{
     ExtractOptions, ExtractPathPlan, ExtractionReport, FilenameEncoding,
     collect_existing_split_volume_paths, create_archive_from_sources, extract_7z,
     extract_single_file, extract_tar, extract_zip, iso, list_7z, list_single_file, list_tar,
-    list_zip, split_volume_base_path, wim,
+    list_zip, split_volume_base_path, try_mmap_file, wim,
 };
 
 pub(crate) const ARCHIVE_IO_BUF_BYTES: usize = 512 * 1024;
@@ -131,9 +132,7 @@ impl NativeBackend {
                 let logical_path = logical_archive_input_path(path)?;
                 list_single_file(&logical_path, ".lz4")
             }
-            ArchiveFormat::TarZst => {
-                list_tar(ZstdDecoder::new(open_archive_input_reader(path)?.0)?)
-            }
+            ArchiveFormat::TarZst => list_tar(open_parallel_zstd_reader_for_path(path)?.0),
             ArchiveFormat::TarLz4 => list_tar(ParallelLz4Reader::new(
                 open_archive_input_reader(path)?.0,
                 parallel_decode_threads(),
@@ -235,9 +234,9 @@ impl NativeBackend {
                 )
             }
             ArchiveFormat::Zst => {
-                let (reader, logical_path) = open_archive_input_reader(path)?;
+                let (reader, logical_path) = open_parallel_zstd_reader_for_path(path)?;
                 extract_single_file(
-                    ZstdDecoder::new(reader)?,
+                    reader,
                     &logical_path,
                     ".zst",
                     options,
@@ -259,7 +258,7 @@ impl NativeBackend {
                 )
             }
             ArchiveFormat::TarZst => extract_tar(
-                ZstdDecoder::new(open_archive_input_reader(path)?.0)?,
+                open_parallel_zstd_reader_for_path(path)?.0,
                 options,
                 plan,
                 progress,
@@ -441,6 +440,23 @@ pub(crate) fn open_archive_buffered(path: &Path) -> Result<BufReader<File>> {
         ARCHIVE_IO_BUF_BYTES,
         open_archive(path)?,
     ))
+}
+
+pub(crate) fn open_parallel_zstd_reader_for_path(path: &Path) -> Result<(Box<dyn Read>, PathBuf)> {
+    let (reader, logical_path) = open_archive_input_reader(path)?;
+    let threads = parallel_decode_threads();
+    if let ArchiveInputReader::Single(buf_reader) = reader {
+        let file = buf_reader.into_inner();
+        if threads > 1
+            && let Some(mmap) = try_mmap_file(&file)
+            && let Some(par) = ParallelZstdReader::try_from_mmap(Arc::new(mmap), threads)
+        {
+            return Ok((Box::new(par), logical_path));
+        }
+        let reopened = BufReader::with_capacity(ARCHIVE_IO_BUF_BYTES, file);
+        return Ok((Box::new(ZstdDecoder::new(reopened)?), logical_path));
+    }
+    Ok((Box::new(ZstdDecoder::new(reader)?), logical_path))
 }
 
 pub(crate) fn open_parallel_xz_reader_for_path(path: &Path) -> Result<(Box<dyn Read>, PathBuf)> {
@@ -2002,5 +2018,89 @@ mod tests {
         reader.read_to_end(&mut read_back).unwrap();
         assert_eq!(read_back.len(), payload.len());
         assert_eq!(read_back, payload);
+    }
+
+    #[test]
+    fn extract_7z_pipelined_handles_many_small_files() {
+        let dir = tempdir().unwrap();
+        let src_root = dir.path().join("many_7z_src");
+        for i in 0..200usize {
+            let sub = src_root.join(format!("d_{:02}", i / 25));
+            fs::create_dir_all(&sub).unwrap();
+            let content = format!("7z-pipelined-entry-{i:04}-payload\n").repeat(30);
+            fs::write(sub.join(format!("f_{i:04}.txt")), content).unwrap();
+        }
+
+        let archive_path = dir.path().join("many_solid.7z");
+        let backend = NativeBackend;
+        backend
+            .compress_with_options_and_exclusions_and_progress_and_cancel(
+                std::slice::from_ref(&src_root),
+                &[],
+                &archive_path,
+                CompressionOptions {
+                    format: CompressionFormat::SevenZip,
+                    level: CompressionLevel::Normal,
+                    zip_method: ZipCompressionMethod::Deflate,
+                    thread_count: 4,
+                    password: None,
+                    encrypt_file_names: false,
+                    split_volume_size: None,
+                    sfx: false,
+                },
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+
+        let out_dir = dir.path().join("out_7z");
+        let report = backend
+            .extract_archive_with_progress_and_cancel(
+                &archive_path,
+                ArchiveFormat::SevenZip,
+                &ExtractOptions {
+                    output_dir: out_dir.clone(),
+                    overwrite_mode: OverwriteMode::Overwrite,
+                    keep_paths: true,
+                    password: None,
+                    filename_encoding: FilenameEncoding::Auto,
+                    scan_files: false,
+                },
+                &ExtractPathPlan::default(),
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+        assert_eq!(report.files_written, 200);
+        for i in [0usize, 77, 199] {
+            let expected = format!("7z-pipelined-entry-{i:04}-payload\n").repeat(30);
+            let extracted = out_dir
+                .join("many_7z_src")
+                .join(format!("d_{:02}", i / 25))
+                .join(format!("f_{i:04}.txt"));
+            assert_eq!(fs::read_to_string(extracted).unwrap(), expected);
+        }
+
+        // Verify OverwriteMode::Skip preserves modified files cleanly without racing.
+        let sentinel = out_dir.join("many_7z_src").join("d_00").join("f_0000.txt");
+        fs::write(&sentinel, b"custom-keep").unwrap();
+        backend
+            .extract_archive_with_progress_and_cancel(
+                &archive_path,
+                ArchiveFormat::SevenZip,
+                &ExtractOptions {
+                    output_dir: out_dir.clone(),
+                    overwrite_mode: OverwriteMode::Skip,
+                    keep_paths: true,
+                    password: None,
+                    filename_encoding: FilenameEncoding::Auto,
+                    scan_files: false,
+                },
+                &ExtractPathPlan::default(),
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+        assert_eq!(fs::read_to_string(&sentinel).unwrap(), "custom-keep");
     }
 }

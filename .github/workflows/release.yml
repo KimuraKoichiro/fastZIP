@@ -35,8 +35,14 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal -t ${{ matrix.target }}
+          rustup toolchain install stable --profile minimal -t ${{ matrix.target }} -c llvm-tools-preview
           rustup default stable
+
+      - name: Setup Python
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -68,12 +74,87 @@ jobs:
         with:
           key: release-${{ matrix.target }}
 
+      - name: Generate PGO profile (Windows / Linux native)
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PGO_DIR="$RUNNER_TEMP/fastzip-pgo"
+          rm -rf "$PGO_DIR" && mkdir -p "$PGO_DIR"
+
+          SYSROOT="$(rustc --print sysroot)"
+          HOST="$(rustc -vV | awk '/^host:/{print $2}')"
+          if [[ "${{ runner.os }}" == "Windows" ]]; then
+            PGO_NATIVE="$(cygpath -m "$PGO_DIR")"
+            LLVM_PROFDATA="$(cygpath -m "$SYSROOT")/lib/rustlib/$HOST/bin/llvm-profdata.exe"
+            TARGET_RUSTFLAGS_VAR="CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS"
+            CLI_BIN="target/${{ matrix.target }}/release/fastzip-cli.exe"
+          else
+            PGO_NATIVE="$PGO_DIR"
+            LLVM_PROFDATA="$SYSROOT/lib/rustlib/$HOST/bin/llvm-profdata"
+            TARGET_RUSTFLAGS_VAR="CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
+            CLI_BIN="target/${{ matrix.target }}/release/fastzip-cli"
+          fi
+
+          if [[ ! -x "$LLVM_PROFDATA" ]]; then
+            echo "llvm-profdata not found at $LLVM_PROFDATA; skipping PGO"
+            exit 0
+          fi
+
+          export "$TARGET_RUSTFLAGS_VAR=-Cprofile-generate=$PGO_NATIVE"
+          cargo build --no-default-features --release --target ${{ matrix.target }} --bin fastzip-cli
+
+          python - "$CLI_BIN" "$PGO_DIR" <<'PY'
+          import os, shutil, subprocess, sys, tempfile
+          from pathlib import Path
+
+          cli, pgo_dir = Path(sys.argv[1]).resolve(), Path(sys.argv[2])
+          work = Path(tempfile.mkdtemp(prefix="fz-pgo-train-"))
+          try:
+              src = work / "corpus"
+              src.mkdir()
+              block = (b"pub fn bench_pgo(x: usize) -> usize { x.wrapping_mul(2654435761) ^ 0x55 }\n" * 1600)
+              for i in range(48):
+                  sub = src / f"d_{i // 8:02d}"
+                  sub.mkdir(exist_ok=True)
+                  (sub / f"f_{i:02d}.rs").write_bytes(f"// {i}\n".encode() + block)
+              big = work / "big.log"
+              big.write_bytes((b"2026-12-08T20:00:00Z INFO frame_chunk=ok bytes=4096 status=200\n" * 200000)[:16 * 1024 * 1024])
+              out_dir = work / "out"
+              for ext in [".zip", ".7z", ".tar.gz", ".tar.zst", ".tar.lz4", ".tar.bz2"]:
+                  arc = work / f"m{ext}"
+                  subprocess.run([str(cli), "compress", "--level", "normal", "-o", str(arc), str(src)], check=True)
+                  subprocess.run([str(cli), "test", str(arc)], check=True)
+                  shutil.rmtree(out_dir, ignore_errors=True)
+                  subprocess.run([str(cli), "extract", "--overwrite", "overwrite", "-o", str(out_dir), str(arc)], check=True)
+              for ext in [".xz", ".zst", ".lz4"]:
+                  arc = work / f"b{ext}"
+                  subprocess.run([str(cli), "compress", "--level", "normal", "-o", str(arc), str(big)], check=True)
+                  subprocess.run([str(cli), "test", str(arc)], check=True)
+                  shutil.rmtree(out_dir, ignore_errors=True)
+                  subprocess.run([str(cli), "extract", "--overwrite", "overwrite", "-o", str(out_dir), str(arc)], check=True)
+              for algo in ["blake3", "sha256", "crc32"]:
+                  subprocess.run([str(cli), "checksum", "--algo", algo, str(big)], check=True)
+          finally:
+              shutil.rmtree(work, ignore_errors=True)
+          PY
+
+          PROF_DATA="$PGO_NATIVE/merged.profdata"
+          "$LLVM_PROFDATA" merge -o "$PROF_DATA" "$PGO_NATIVE"/*.profraw
+          rm -f "$PGO_DIR"/*.profraw
+          echo "$TARGET_RUSTFLAGS_VAR=-Cprofile-use=$PROF_DATA -Cllvm-args=-pgo-warn-missing-function" >> "$GITHUB_ENV"
+
       - name: Build (GUI binary)
         if: matrix.gui
         run: cargo build --release --target ${{ matrix.target }} -p fastzip-tauri
 
       - name: Build (CLI binary)
         run: cargo build --release --target ${{ matrix.target }} --bin fastzip-cli
+
+      - name: Clean PGO artifacts
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/fastzip-pgo"
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -139,8 +220,14 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal -t ${{ matrix.target }}
+          rustup toolchain install stable --profile minimal -t ${{ matrix.target }} -c llvm-tools-preview
           rustup default stable
+
+      - name: Setup Python
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - uses: Swatinem/rust-cache@v2
         with:

@@ -11,11 +11,10 @@ use serde::{Deserialize, Serialize};
 use sevenz_turbo::{ArchiveReader as SevenZReader, Password as SevenZPassword};
 use tar::Archive as TarArchive;
 use zip::{CompressionMethod, ZipArchive};
-use zstd::stream::Decoder as ZstdDecoder;
 
 use super::native::{
     ARCHIVE_IO_BUF_BYTES, ArchiveInputReader, open_archive_input_reader,
-    open_parallel_xz_reader_for_path,
+    open_parallel_xz_reader_for_path, open_parallel_zstd_reader_for_path,
 };
 use super::parallel_stream::{
     ParallelLz4Reader, open_parallel_bzip2_reader, parallel_decode_threads,
@@ -61,7 +60,7 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::TarZst => {
-            let reader = ZstdDecoder::new(open_archive_input_reader(path)?.0)?;
+            let reader = open_parallel_zstd_reader_for_path(path)?.0;
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::TarLz4 => {
@@ -83,7 +82,7 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
             open_parallel_xz_reader_for_path(path).map(|(r, _)| r)
         }),
         ArchiveFormat::Zst => test_stream(path, &format, started, || {
-            ZstdDecoder::new(open_archive_input_reader(path)?.0).map_err(Into::into)
+            open_parallel_zstd_reader_for_path(path).map(|(r, _)| r)
         }),
         ArchiveFormat::Lz4 => test_stream(path, &format, started, || {
             Ok(ParallelLz4Reader::new(

@@ -11,8 +11,11 @@ use crc32fast::Hasher as Crc32Hasher;
 use flate2::{Compress, Compression, FlushCompress, Status as FlateStatus};
 use lz4_flex::block::{compress_into, decompress_into, get_maximum_output_size};
 use lz4_flex::frame::FrameDecoder as Lz4FrameDecoder;
+use memmap2::Mmap;
 use rayon::prelude::*;
 use twox_hash::XxHash32;
+use zstd::bulk::{Compressor as ZstdBulkCompressor, Decompressor as ZstdBulkDecompressor};
+use zstd::zstd_safe;
 
 const GZIP_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 const GZIP_DICT_BYTES: usize = 32 * 1024;
@@ -1689,5 +1692,732 @@ mod tests {
             .read_to_end(&mut decoded_concat)
             .unwrap();
         assert_eq!(decoded_concat, expected);
+    }
+
+    #[test]
+    fn parallel_zstd_roundtrips_with_standard_and_parallel_decoders() {
+        let mut payload = Vec::with_capacity(20 * 1024 * 1024 + 333);
+        for i in 0..(14 * 1024 * 1024 + 333) {
+            payload.push(b"fastzip-parallel-zstd-frame-compressible-block\n"[i % 47]);
+        }
+        let mut state: u64 = 0x517c_c1b7_2722_0a95;
+        for _ in 0..(6 * 1024 * 1024) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            payload.push((state >> 16) as u8);
+        }
+
+        // Multi-frame ZSTD roundtrip & standard single-threaded decoder compatibility
+        let mut writer = ParallelZstdWriter::new(Vec::new(), 9, 4).unwrap();
+        for chunk in payload.chunks(131_071) {
+            writer.write_all(chunk).unwrap();
+        }
+        let compressed = writer.finish().unwrap();
+
+        let mut decoded_std = Vec::new();
+        zstd::stream::Decoder::new(&compressed[..])
+            .unwrap()
+            .read_to_end(&mut decoded_std)
+            .unwrap();
+        assert_eq!(decoded_std, payload);
+
+        let dir = tempfile::tempdir().unwrap();
+        let multi_path = dir.path().join("multi.zst");
+        std::fs::write(&multi_path, &compressed).unwrap();
+        let file = std::fs::File::open(&multi_path).unwrap();
+        let mmap = unsafe { Mmap::map(&file).unwrap() };
+        let mut par = ParallelZstdReader::try_from_mmap(Arc::new(mmap), 4)
+            .expect("multi-frame .zst should use ParallelZstdReader");
+        assert!(par.frame_count() >= 2);
+        let mut decoded_par = Vec::new();
+        par.read_to_end(&mut decoded_par).unwrap();
+        assert_eq!(decoded_par, payload);
+
+        // Empty 0-byte payload roundtrip via standard decoder
+        let empty_writer = ParallelZstdWriter::new(Vec::new(), 9, 4).unwrap();
+        let empty_zst = empty_writer.finish().unwrap();
+        let mut empty_out = Vec::new();
+        zstd::stream::Decoder::new(&empty_zst[..])
+            .unwrap()
+            .read_to_end(&mut empty_out)
+            .unwrap();
+        assert!(empty_out.is_empty());
+
+        // Single-frame ZSTD cleanly returns None from try_from_mmap
+        let single_zst = zstd::encode_all(&payload[..512 * 1024], 3).unwrap();
+        let single_path = dir.path().join("single.zst");
+        std::fs::write(&single_path, &single_zst).unwrap();
+        let single_file = std::fs::File::open(&single_path).unwrap();
+        let single_mmap = unsafe { Mmap::map(&single_file).unwrap() };
+        assert!(ParallelZstdReader::try_from_mmap(Arc::new(single_mmap), 4).is_none());
+    }
+}
+
+const ZSTD_PAR_DECODE_MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
+const ZSTD_PAR_DECODE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+
+pub(crate) fn zstd_parallel_profile(level: i32, requested_threads: usize) -> (usize, usize) {
+    if level <= 3 {
+        (4 * 1024 * 1024, requested_threads.clamp(1, 24))
+    } else if level <= 9 {
+        (8 * 1024 * 1024, requested_threads.clamp(1, 16))
+    } else if level <= 15 {
+        (16 * 1024 * 1024, requested_threads.clamp(1, 8))
+    } else {
+        (16 * 1024 * 1024, requested_threads.clamp(1, 4))
+    }
+}
+
+struct ZstdWriteJob {
+    index: usize,
+    data: Vec<u8>,
+}
+
+struct ZstdWriteResult {
+    index: usize,
+    compressed: Vec<u8>,
+    recycled_data: Vec<u8>,
+}
+
+struct SharedZstdWriteQueue {
+    jobs: VecDeque<ZstdWriteJob>,
+    closed: bool,
+}
+
+/// Multi-threaded standard ZSTD Writer emitting concatenated independent RFC 8878 frames.
+///
+/// Each frame declares its uncompressed `Frame_Content_Size` and optional xxHash64 content
+/// checksum, allowing standard single-threaded decoders (`zstd -d`) to read seamlessly while
+/// enabling multi-core random-frame decompression via [`ParallelZstdReader`].
+pub(crate) struct ParallelZstdWriter<W: Write> {
+    inner: Option<W>,
+    level: i32,
+    frame_bytes: usize,
+    worker_count: usize,
+    max_inflight: usize,
+    inflight_count: usize,
+    next_submit_index: usize,
+    next_write_index: usize,
+    pending_outputs: BTreeMap<usize, ZstdWriteResult>,
+    active_buf: Vec<u8>,
+    finished: bool,
+    first_error: Option<io::Error>,
+
+    queue: Arc<(Mutex<SharedZstdWriteQueue>, Condvar)>,
+    cancel: Arc<AtomicBool>,
+    result_rx: mpsc::Receiver<io::Result<ZstdWriteResult>>,
+    recycled_buffers: Vec<Vec<u8>>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl<W: Write> ParallelZstdWriter<W> {
+    pub(crate) fn new(writer: W, level: i32, threads: usize) -> io::Result<Self> {
+        let (frame_bytes, worker_count) = zstd_parallel_profile(level, threads);
+        let max_inflight = worker_count.saturating_mul(2).max(2);
+
+        let queue = Arc::new((
+            Mutex::new(SharedZstdWriteQueue {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (result_tx, result_rx) = mpsc::channel();
+        let mut workers = Vec::with_capacity(worker_count);
+
+        for _ in 0..worker_count {
+            let queue = Arc::clone(&queue);
+            let cancel = Arc::clone(&cancel);
+            let result_tx = result_tx.clone();
+            workers.push(thread::spawn(move || {
+                zstd_write_worker_loop(level, frame_bytes, queue, cancel, result_tx);
+            }));
+        }
+
+        Ok(Self {
+            inner: Some(writer),
+            level,
+            frame_bytes,
+            worker_count,
+            max_inflight,
+            inflight_count: 0,
+            next_submit_index: 0,
+            next_write_index: 0,
+            pending_outputs: BTreeMap::new(),
+            active_buf: Vec::with_capacity(frame_bytes),
+            finished: false,
+            first_error: None,
+            queue,
+            cancel,
+            result_rx,
+            recycled_buffers: Vec::new(),
+            workers,
+        })
+    }
+
+    fn inner_mut(&mut self) -> io::Result<&mut W> {
+        self.inner
+            .as_mut()
+            .ok_or_else(|| io::Error::other("ParallelZstdWriter already finished"))
+    }
+
+    fn take_frame_buffer(&mut self) -> Vec<u8> {
+        if let Some(mut buf) = self.recycled_buffers.pop() {
+            buf.clear();
+            buf
+        } else {
+            Vec::with_capacity(self.frame_bytes)
+        }
+    }
+
+    fn handle_worker_result(&mut self, res: io::Result<ZstdWriteResult>) -> io::Result<()> {
+        self.inflight_count = self.inflight_count.saturating_sub(1);
+        match res {
+            Ok(out) => {
+                self.pending_outputs.insert(out.index, out);
+                Ok(())
+            }
+            Err(err) => {
+                if self.first_error.is_none() {
+                    self.first_error = Some(err);
+                }
+                self.cancel.store(true, Ordering::Relaxed);
+                Err(self
+                    .first_error
+                    .as_ref()
+                    .map(|e| io::Error::new(e.kind(), e.to_string()))
+                    .unwrap_or_else(|| io::Error::other("Parallel ZSTD compression error")))
+            }
+        }
+    }
+
+    fn drain_ready_results(&mut self) -> io::Result<()> {
+        while let Ok(res) = self.result_rx.try_recv() {
+            self.handle_worker_result(res)?;
+        }
+        self.flush_ordered_outputs()
+    }
+
+    fn wait_for_one_result(&mut self) -> io::Result<()> {
+        let res = self
+            .result_rx
+            .recv()
+            .map_err(|_| io::Error::other("Parallel ZSTD worker disconnected unexpectedly"))?;
+        self.handle_worker_result(res)?;
+        self.drain_ready_results()
+    }
+
+    fn flush_ordered_outputs(&mut self) -> io::Result<()> {
+        while let Some(mut chunk) = self.pending_outputs.remove(&self.next_write_index) {
+            let writer = self.inner_mut()?;
+            writer.write_all(&chunk.compressed)?;
+            if self.recycled_buffers.len() < self.worker_count.saturating_mul(2) {
+                chunk.recycled_data.clear();
+                self.recycled_buffers.push(chunk.recycled_data);
+            }
+            self.next_write_index += 1;
+        }
+        Ok(())
+    }
+
+    fn submit_frame(&mut self, data: Vec<u8>) -> io::Result<()> {
+        if let Some(err) = self.first_error.take() {
+            return Err(err);
+        }
+        if data.is_empty() {
+            return Ok(());
+        }
+
+        self.drain_ready_results()?;
+        while self.inflight_count >= self.max_inflight {
+            self.wait_for_one_result()?;
+        }
+
+        let index = self.next_submit_index;
+        self.next_submit_index += 1;
+        self.inflight_count += 1;
+
+        let (lock, cvar) = &*self.queue;
+        {
+            let mut guard = lock
+                .lock()
+                .map_err(|_| io::Error::other("Parallel ZSTD queue lock poisoned"))?;
+            guard.jobs.push_back(ZstdWriteJob { index, data });
+        }
+        cvar.notify_one();
+        Ok(())
+    }
+
+    fn shutdown_workers(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        let (lock, cvar) = &*self.queue;
+        if let Ok(mut guard) = lock.lock() {
+            guard.closed = true;
+            cvar.notify_all();
+        }
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> io::Result<W> {
+        self.finished = true;
+
+        if let Some(err) = self.first_error.take() {
+            self.shutdown_workers();
+            return Err(err);
+        }
+
+        let res = (|| -> io::Result<()> {
+            let tail_buf = std::mem::take(&mut self.active_buf);
+            if !tail_buf.is_empty() {
+                self.submit_frame(tail_buf)?;
+            }
+
+            {
+                let (lock, cvar) = &*self.queue;
+                let mut guard = lock
+                    .lock()
+                    .map_err(|_| io::Error::other("Parallel ZSTD queue lock poisoned"))?;
+                guard.closed = true;
+                cvar.notify_all();
+            }
+
+            while self.inflight_count > 0 {
+                self.wait_for_one_result()?;
+            }
+            self.flush_ordered_outputs()?;
+
+            if let Some(err) = self.first_error.take() {
+                return Err(err);
+            }
+
+            if self.next_write_index == 0 {
+                let mut comp = ZstdBulkCompressor::new(self.level)?;
+                let _ = comp.include_checksum(true);
+                let empty_frame = comp.compress(&[])?;
+                self.inner_mut()?.write_all(&empty_frame)?;
+            }
+
+            self.inner_mut()?.flush()?;
+            Ok(())
+        })();
+
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+
+        res?;
+        self.inner
+            .take()
+            .ok_or_else(|| io::Error::other("Missing inner writer after ZSTD finish"))
+    }
+}
+
+impl<W: Write> Drop for ParallelZstdWriter<W> {
+    fn drop(&mut self) {
+        if !self.finished && !self.workers.is_empty() {
+            self.shutdown_workers();
+        }
+    }
+}
+
+impl<W: Write> Write for ParallelZstdWriter<W> {
+    fn write(&mut self, mut buf: &[u8]) -> io::Result<usize> {
+        let written = buf.len();
+        while !buf.is_empty() {
+            let space = self.frame_bytes - self.active_buf.len();
+            if space == 0 {
+                let next_buf = self.take_frame_buffer();
+                let filled = std::mem::replace(&mut self.active_buf, next_buf);
+                self.submit_frame(filled)?;
+                continue;
+            }
+
+            let to_copy = buf.len().min(space);
+            self.active_buf.extend_from_slice(&buf[..to_copy]);
+            buf = &buf[to_copy..];
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.drain_ready_results()?;
+        self.inner_mut()?.flush()
+    }
+}
+
+fn zstd_write_worker_loop(
+    level: i32,
+    frame_bytes: usize,
+    queue: Arc<(Mutex<SharedZstdWriteQueue>, Condvar)>,
+    cancel: Arc<AtomicBool>,
+    result_tx: mpsc::Sender<io::Result<ZstdWriteResult>>,
+) {
+    let mut compressor = match ZstdBulkCompressor::new(level) {
+        Ok(mut comp) => {
+            let _ = comp.include_checksum(true);
+            if frame_bytes >= 16 * 1024 * 1024 {
+                let _ = comp.long_distance_matching(true);
+            }
+            comp
+        }
+        Err(err) => {
+            cancel.store(true, Ordering::Relaxed);
+            let _ = result_tx.send(Err(err));
+            return;
+        }
+    };
+    let mut scratch = Vec::with_capacity(zstd_safe::compress_bound(frame_bytes));
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+
+        let job = {
+            let (lock, cvar) = &*queue;
+            let Ok(mut guard) = lock.lock() else {
+                break;
+            };
+            while guard.jobs.is_empty() && !guard.closed && !cancel.load(Ordering::Relaxed) {
+                guard = match cvar.wait(guard) {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+            }
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            match guard.jobs.pop_front() {
+                Some(job) => job,
+                None if guard.closed => break,
+                None => continue,
+            }
+        };
+
+        scratch.clear();
+        let needed = zstd_safe::compress_bound(job.data.len());
+        if scratch.capacity() < needed {
+            scratch.reserve(needed - scratch.capacity());
+        }
+        let outcome = compressor
+            .compress_to_buffer(&job.data, &mut scratch)
+            .map(|written| ZstdWriteResult {
+                index: job.index,
+                compressed: scratch[..written].to_vec(),
+                recycled_data: job.data,
+            });
+        let failed = outcome.is_err();
+        if result_tx.send(outcome).is_err() || failed {
+            cancel.store(true, Ordering::Relaxed);
+            break;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ZstdFrameSpan {
+    offset: usize,
+    comp_len: usize,
+    uncomp_len: usize,
+}
+
+struct SharedZstdDecodeQueue {
+    jobs: VecDeque<usize>,
+    closed: bool,
+}
+
+/// Multi-threaded memory-mapped ZSTD frame decoder.
+///
+/// Scans concatenated RFC 8878 frames upfront via `zstd_safe::find_frame_compressed_size` and
+/// dispatches bounded windows of frames across worker threads with reused `zstd::bulk::Decompressor`
+/// instances. Returns `None` from [`Self::try_from_mmap`] for single-frame or streaming-unknown-size
+/// `.zst` inputs so callers seamlessly delegate to `zstd::stream::Decoder`.
+pub(crate) struct ParallelZstdReader {
+    frames: Arc<Vec<ZstdFrameSpan>>,
+    queue: Arc<(Mutex<SharedZstdDecodeQueue>, Condvar)>,
+    cancel: Arc<AtomicBool>,
+    result_rx: mpsc::Receiver<io::Result<(usize, Vec<u8>)>>,
+    workers: Vec<JoinHandle<()>>,
+
+    max_inflight: usize,
+    inflight: usize,
+    next_submit: usize,
+    next_consume: usize,
+    pending_decoded: BTreeMap<usize, Vec<u8>>,
+    current_buf: Vec<u8>,
+    current_pos: usize,
+    finished: bool,
+}
+
+impl ParallelZstdReader {
+    pub(crate) fn try_from_mmap(mmap: Arc<Mmap>, threads: usize) -> Option<Self> {
+        let slice = &mmap[..];
+        let mut frames = Vec::new();
+        let mut pos = 0usize;
+
+        while pos < slice.len() {
+            let comp_len = zstd_safe::find_frame_compressed_size(&slice[pos..]).ok()?;
+            if comp_len == 0 || pos.saturating_add(comp_len) > slice.len() {
+                return None;
+            }
+            let frame_slice = &slice[pos..pos + comp_len];
+            let uncomp = match zstd_safe::get_frame_content_size(frame_slice) {
+                Ok(Some(sz)) if sz <= ZSTD_PAR_DECODE_MAX_FRAME_BYTES => sz as usize,
+                _ => return None,
+            };
+            frames.push(ZstdFrameSpan {
+                offset: pos,
+                comp_len,
+                uncomp_len: uncomp,
+            });
+            pos += comp_len;
+        }
+
+        if frames.len() < 2 {
+            return None;
+        }
+
+        let worker_count = threads.clamp(1, 16).min(frames.len());
+        let max_frame = frames
+            .iter()
+            .map(|f| f.uncomp_len)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let max_inflight =
+            (ZSTD_PAR_DECODE_BUDGET_BYTES / max_frame).clamp(worker_count, worker_count * 2);
+
+        let frames = Arc::new(frames);
+        let queue = Arc::new((
+            Mutex::new(SharedZstdDecodeQueue {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (result_tx, result_rx) = mpsc::channel();
+        let mut workers = Vec::with_capacity(worker_count);
+
+        for _ in 0..worker_count {
+            let mmap = Arc::clone(&mmap);
+            let frames = Arc::clone(&frames);
+            let queue = Arc::clone(&queue);
+            let cancel = Arc::clone(&cancel);
+            let result_tx = result_tx.clone();
+            workers.push(thread::spawn(move || {
+                zstd_decode_worker_loop(mmap, frames, queue, cancel, result_tx);
+            }));
+        }
+
+        let mut reader = Self {
+            frames,
+            queue,
+            cancel,
+            result_rx,
+            workers,
+            max_inflight,
+            inflight: 0,
+            next_submit: 0,
+            next_consume: 0,
+            pending_decoded: BTreeMap::new(),
+            current_buf: Vec::new(),
+            current_pos: 0,
+            finished: false,
+        };
+        let _ = reader.pump_jobs();
+        Some(reader)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frame_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    fn pump_jobs(&mut self) -> io::Result<()> {
+        let mut pushed = 0usize;
+        if self.inflight < self.max_inflight && self.next_submit < self.frames.len() {
+            let (lock, cvar) = &*self.queue;
+            let mut guard = lock
+                .lock()
+                .map_err(|_| io::Error::other("Parallel ZSTD decode queue lock poisoned"))?;
+            while self.inflight < self.max_inflight && self.next_submit < self.frames.len() {
+                guard.jobs.push_back(self.next_submit);
+                self.next_submit += 1;
+                self.inflight += 1;
+                pushed += 1;
+            }
+            if self.next_submit == self.frames.len() {
+                guard.closed = true;
+            }
+            if pushed > 0 {
+                cvar.notify_all();
+            }
+        }
+        Ok(())
+    }
+
+    fn shutdown(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        let (lock, cvar) = &*self.queue;
+        if let Ok(mut guard) = lock.lock() {
+            guard.closed = true;
+            cvar.notify_all();
+        }
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+        self.finished = true;
+    }
+
+    fn fill_current_buf(&mut self) -> io::Result<bool> {
+        self.current_buf.clear();
+        self.current_pos = 0;
+
+        loop {
+            if let Some(buf) = self.pending_decoded.remove(&self.next_consume) {
+                self.next_consume += 1;
+                self.pump_jobs()?;
+                self.current_buf = buf;
+                return Ok(true);
+            }
+            if self.next_consume >= self.frames.len() {
+                self.shutdown();
+                return Ok(false);
+            }
+
+            while let Ok(res) = self.result_rx.try_recv() {
+                self.inflight = self.inflight.saturating_sub(1);
+                match res {
+                    Ok((idx, buf)) => {
+                        self.pending_decoded.insert(idx, buf);
+                    }
+                    Err(err) => {
+                        self.shutdown();
+                        return Err(err);
+                    }
+                }
+            }
+            if self.pending_decoded.contains_key(&self.next_consume) {
+                continue;
+            }
+            self.pump_jobs()?;
+
+            let res = self
+                .result_rx
+                .recv()
+                .map_err(|_| io::Error::other("Parallel ZSTD decode worker stopped"))?;
+            self.inflight = self.inflight.saturating_sub(1);
+            match res {
+                Ok((idx, buf)) => {
+                    self.pending_decoded.insert(idx, buf);
+                }
+                Err(err) => {
+                    self.shutdown();
+                    return Err(err);
+                }
+            }
+        }
+    }
+}
+
+impl Read for ParallelZstdReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() || self.finished {
+            return Ok(0);
+        }
+
+        loop {
+            if self.current_pos < self.current_buf.len() {
+                let avail = &self.current_buf[self.current_pos..];
+                let to_copy = avail.len().min(buf.len());
+                buf[..to_copy].copy_from_slice(&avail[..to_copy]);
+                self.current_pos += to_copy;
+                return Ok(to_copy);
+            }
+            if !self.fill_current_buf()? {
+                return Ok(0);
+            }
+        }
+    }
+}
+
+impl Drop for ParallelZstdReader {
+    fn drop(&mut self) {
+        if !self.workers.is_empty() {
+            self.shutdown();
+        }
+    }
+}
+
+fn zstd_decode_worker_loop(
+    mmap: Arc<Mmap>,
+    frames: Arc<Vec<ZstdFrameSpan>>,
+    queue: Arc<(Mutex<SharedZstdDecodeQueue>, Condvar)>,
+    cancel: Arc<AtomicBool>,
+    result_tx: mpsc::Sender<io::Result<(usize, Vec<u8>)>>,
+) {
+    let mut decompressor = match ZstdBulkDecompressor::new() {
+        Ok(dec) => dec,
+        Err(err) => {
+            cancel.store(true, Ordering::Relaxed);
+            let _ = result_tx.send(Err(err));
+            return;
+        }
+    };
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+
+        let frame_idx = {
+            let (lock, cvar) = &*queue;
+            let Ok(mut guard) = lock.lock() else {
+                break;
+            };
+            while guard.jobs.is_empty() && !guard.closed && !cancel.load(Ordering::Relaxed) {
+                guard = match cvar.wait(guard) {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+            }
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            match guard.jobs.pop_front() {
+                Some(idx) => idx,
+                None if guard.closed => break,
+                None => continue,
+            }
+        };
+
+        let span = frames[frame_idx];
+        let src = &mmap[span.offset..span.offset + span.comp_len];
+        let mut out = Vec::with_capacity(span.uncomp_len);
+        let outcome = decompressor
+            .decompress_to_buffer(src, &mut out)
+            .and_then(|written| {
+                if written != span.uncomp_len {
+                    Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "ZSTD frame {frame_idx} decompressed size mismatch: expected {}, got {written}",
+                            span.uncomp_len
+                        ),
+                    ))
+                } else {
+                    Ok((frame_idx, out))
+                }
+            });
+        let failed = outcome.is_err();
+        if result_tx.send(outcome).is_err() || failed {
+            cancel.store(true, Ordering::Relaxed);
+            break;
+        }
     }
 }

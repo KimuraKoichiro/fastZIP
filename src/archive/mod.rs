@@ -48,7 +48,9 @@ use libdeflater::CompressionLvl as WholeBufferDeflateLevel;
 use libdeflater::Compressor as WholeBufferDeflateCompressor;
 use libdeflater::Decompressor as WholeBufferDeflateDecompressor;
 use native::{ArchiveInputReader, open_archive_input_reader};
-use parallel_stream::{ParallelBzip2Writer, ParallelGzipWriter, ParallelLz4Writer};
+use parallel_stream::{
+    ParallelBzip2Writer, ParallelGzipWriter, ParallelLz4Writer, ParallelZstdWriter,
+};
 use sevenz_turbo::encoder_options::{
     AesEncoderOptions as SevenZAesEncoderOptions, Lzma2Options as SevenZLzma2Options,
 };
@@ -2429,70 +2431,377 @@ where
         return Ok(report);
     }
 
+    let total_file_entries = archive_reader
+        .archive()
+        .files
+        .iter()
+        .filter(|f| !f.is_directory() && f.has_stream)
+        .count();
+
+    if options.scan_files || total_file_entries < 32 {
+        archive_reader.set_thread_count(cpu_count.clamp(1, 16) as u32);
+        archive_reader.set_adaptive_lzma2(true);
+
+        archive_reader
+            .for_each_entries(|entry, reader| {
+                if should_cancel() {
+                    return Err(
+                        io::Error::new(io::ErrorKind::Interrupted, "Operation canceled").into(),
+                    );
+                }
+
+                let raw_path = Path::new(entry.name());
+                if contains_unsafe_components(raw_path) {
+                    return Err(io::Error::other(format!(
+                        "7Z archive contains an unsafe entry path: {}",
+                        entry.name()
+                    ))
+                    .into());
+                }
+
+                let safe_path = sanitize_relative_path(raw_path);
+                if safe_path.as_os_str().is_empty() || plan.should_skip(&safe_path) {
+                    return Ok(true);
+                }
+
+                let destination = resolve_output_path(&safe_path, options, plan)
+                    .map_err(|error| io::Error::other(error.to_string()))?;
+
+                if entry.is_directory() {
+                    ensure_directory_cached(&destination, &mut report, &mut known_dirs)
+                        .map_err(|error| io::Error::other(error.to_string()))?;
+                    return Ok(true);
+                }
+
+                if !prepare_output_file_cached(
+                    &destination,
+                    options.overwrite_mode,
+                    &mut report,
+                    &mut known_dirs,
+                )
+                .map_err(|error| io::Error::other(error.to_string()))?
+                {
+                    return Ok(true);
+                }
+
+                extract_stream_to_destination(
+                    reader,
+                    &destination,
+                    &mut report,
+                    progress,
+                    should_cancel,
+                    options.scan_files,
+                    Some(entry.size),
+                )
+                .map_err(|error| io::Error::other(error.to_string()))?;
+
+                Ok(true)
+            })
+            .map_err(|error| map_sevenz_password_error(path, error, "extract"))?;
+
+        return Ok(report);
+    }
+
+    const SEVENZ_PIPELINE_INLINE_MAX_BYTES: u64 = 2 * 1024 * 1024;
+    const SEVENZ_BUFFER_RECYCLE_CAP: usize = 32;
+
+    struct SevenZWriteJob {
+        destination: PathBuf,
+        data: Vec<u8>,
+    }
+
+    struct SevenZWriteQueue {
+        jobs: VecDeque<SevenZWriteJob>,
+        closed: bool,
+        inflight: usize,
+    }
+
+    let io_threads = (cpu_count / 4).clamp(4, 8);
+    let max_queued = io_threads.saturating_mul(8);
+
+    let queue = Arc::new((
+        Mutex::new(SevenZWriteQueue {
+            jobs: VecDeque::new(),
+            closed: false,
+            inflight: 0,
+        }),
+        Condvar::new(),
+    ));
+    let recycled_bufs = Arc::new(Mutex::new(Vec::<Vec<u8>>::with_capacity(
+        SEVENZ_BUFFER_RECYCLE_CAP,
+    )));
+    let progress_acc = Arc::new(AtomicU64::new(0));
+    let files_written_acc = Arc::new(AtomicU64::new(0));
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let first_error = Arc::new(Mutex::new(Option::<String>::None));
+    let mut seen_destinations: HashSet<PathBuf> = HashSet::new();
+
     archive_reader.set_thread_count(cpu_count.clamp(1, 16) as u32);
     archive_reader.set_adaptive_lzma2(true);
 
-    archive_reader
-        .for_each_entries(|entry, reader| {
-            if should_cancel() {
-                return Err(
-                    io::Error::new(io::ErrorKind::Interrupted, "Operation canceled").into(),
-                );
-            }
+    let scope_res = std::thread::scope(|scope| -> Result<()> {
+        let mut handles = Vec::with_capacity(io_threads);
+        for _ in 0..io_threads {
+            let q = Arc::clone(&queue);
+            let recycle = Arc::clone(&recycled_bufs);
+            let prog = Arc::clone(&progress_acc);
+            let fw = Arc::clone(&files_written_acc);
+            let cancel = Arc::clone(&cancel_flag);
+            let err_slot = Arc::clone(&first_error);
+            handles.push(scope.spawn(move || {
+                loop {
+                    let mut job = {
+                        let (lock, cvar) = &*q;
+                        let Ok(mut guard) = lock.lock() else {
+                            break;
+                        };
+                        while guard.jobs.is_empty() && !guard.closed {
+                            guard = match cvar.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                        match guard.jobs.pop_front() {
+                            Some(j) => {
+                                cvar.notify_all();
+                                j
+                            }
+                            None => break,
+                        }
+                    };
 
-            let raw_path = Path::new(entry.name());
-            if contains_unsafe_components(raw_path) {
-                return Err(io::Error::other(format!(
-                    "7Z archive contains an unsafe entry path: {}",
-                    entry.name()
-                ))
-                .into());
-            }
+                    if !cancel.load(Ordering::Relaxed) {
+                        let write_res = (|| -> io::Result<()> {
+                            let mut out = File::create(&job.destination)?;
+                            native::preallocate_file(&out, job.data.len() as u64);
+                            out.write_all(&job.data)?;
+                            Ok(())
+                        })();
 
-            let safe_path = sanitize_relative_path(raw_path);
-            if safe_path.as_os_str().is_empty() {
-                return Ok(true);
-            }
+                        match write_res {
+                            Ok(()) => {
+                                if !job.data.is_empty() {
+                                    prog.fetch_add(job.data.len() as u64, Ordering::Relaxed);
+                                }
+                                fw.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Err(err) => {
+                                let _ = fs::remove_file(&job.destination);
+                                cancel.store(true, Ordering::Relaxed);
+                                if let Ok(mut slot) = err_slot.lock()
+                                    && slot.is_none()
+                                {
+                                    *slot = Some(format!(
+                                        "Failed to write {}: {err}",
+                                        job.destination.display()
+                                    ));
+                                }
+                            }
+                        }
+                    }
 
-            if plan.should_skip(&safe_path) {
-                return Ok(true);
-            }
+                    if job.data.capacity() <= SEVENZ_PIPELINE_INLINE_MAX_BYTES as usize
+                        && let Ok(mut pool) = recycle.lock()
+                        && pool.len() < SEVENZ_BUFFER_RECYCLE_CAP
+                    {
+                        job.data.clear();
+                        pool.push(job.data);
+                    }
 
-            let destination = resolve_output_path(&safe_path, options, plan)
-                .map_err(|error| io::Error::other(error.to_string()))?;
+                    let (lock, cvar) = &*q;
+                    if let Ok(mut guard) = lock.lock() {
+                        guard.inflight = guard.inflight.saturating_sub(1);
+                        cvar.notify_all();
+                    }
+                }
+            }));
+        }
 
-            if entry.is_directory() {
-                ensure_directory_cached(&destination, &mut report, &mut known_dirs)
+        let read_res = archive_reader
+            .for_each_entries(|entry, reader| {
+                let delta = progress_acc.swap(0, Ordering::Relaxed);
+                if delta > 0 {
+                    progress(delta);
+                }
+                if should_cancel() || cancel_flag.load(Ordering::Relaxed) {
+                    cancel_flag.store(true, Ordering::Relaxed);
+                    return Err(
+                        io::Error::new(io::ErrorKind::Interrupted, "Operation canceled").into(),
+                    );
+                }
+
+                let raw_path = Path::new(entry.name());
+                if contains_unsafe_components(raw_path) {
+                    return Err(io::Error::other(format!(
+                        "7Z archive contains an unsafe entry path: {}",
+                        entry.name()
+                    ))
+                    .into());
+                }
+
+                let safe_path = sanitize_relative_path(raw_path);
+                if safe_path.as_os_str().is_empty() || plan.should_skip(&safe_path) {
+                    return Ok(true);
+                }
+
+                let destination = resolve_output_path(&safe_path, options, plan)
                     .map_err(|error| io::Error::other(error.to_string()))?;
-                return Ok(true);
+
+                if entry.is_directory() {
+                    ensure_directory_cached(&destination, &mut report, &mut known_dirs)
+                        .map_err(|error| io::Error::other(error.to_string()))?;
+                    return Ok(true);
+                }
+
+                if let Some(parent) = destination.parent() {
+                    ensure_directory_cached(parent, &mut report, &mut known_dirs)
+                        .map_err(|error| io::Error::other(error.to_string()))?;
+                }
+
+                let can_pipeline = entry.size <= SEVENZ_PIPELINE_INLINE_MAX_BYTES
+                    && !destination.exists()
+                    && seen_destinations.insert(destination.clone());
+
+                if can_pipeline {
+                    let expected = entry.size as usize;
+                    let mut buf = recycled_bufs
+                        .lock()
+                        .ok()
+                        .and_then(|mut pool| pool.pop())
+                        .unwrap_or_default();
+                    buf.clear();
+                    if buf.capacity() < expected {
+                        buf.reserve(expected);
+                    }
+                    reader.read_to_end(&mut buf).map_err(|e| {
+                        io::Error::other(format!(
+                            "Failed to extract {}: {e}",
+                            destination.display()
+                        ))
+                    })?;
+
+                    let (lock, cvar) = &*queue;
+                    let mut guard = lock
+                        .lock()
+                        .map_err(|_| io::Error::other("7Z I/O lock poisoned"))?;
+                    while guard.jobs.len() >= max_queued && !guard.closed {
+                        if should_cancel() || cancel_flag.load(Ordering::Relaxed) {
+                            cancel_flag.store(true, Ordering::Relaxed);
+                            return Err(io::Error::new(
+                                io::ErrorKind::Interrupted,
+                                "Operation canceled",
+                            )
+                            .into());
+                        }
+                        let (next_g, _) = cvar
+                            .wait_timeout(guard, Duration::from_millis(12))
+                            .map_err(|_| io::Error::other("7Z I/O wait poisoned"))?;
+                        guard = next_g;
+                    }
+                    if cancel_flag.load(Ordering::Relaxed) || guard.closed {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "Operation canceled",
+                        )
+                        .into());
+                    }
+                    guard.inflight += 1;
+                    guard.jobs.push_back(SevenZWriteJob {
+                        destination,
+                        data: buf,
+                    });
+                    cvar.notify_one();
+                } else {
+                    {
+                        let (lock, cvar) = &*queue;
+                        let mut guard = lock
+                            .lock()
+                            .map_err(|_| io::Error::other("7Z I/O lock poisoned"))?;
+                        while guard.inflight > 0 {
+                            let delta = progress_acc.swap(0, Ordering::Relaxed);
+                            if delta > 0 {
+                                progress(delta);
+                            }
+                            if should_cancel() {
+                                cancel_flag.store(true, Ordering::Relaxed);
+                                guard.jobs.clear();
+                                guard.closed = true;
+                                cvar.notify_all();
+                                return Err(io::Error::new(
+                                    io::ErrorKind::Interrupted,
+                                    "Operation canceled",
+                                )
+                                .into());
+                            }
+                            if cancel_flag.load(Ordering::Relaxed) {
+                                guard.jobs.clear();
+                                guard.closed = true;
+                                cvar.notify_all();
+                                break;
+                            }
+                            let (next_g, _) =
+                                cvar.wait_timeout(guard, Duration::from_millis(12))
+                                    .map_err(|_| io::Error::other("7Z I/O wait poisoned"))?;
+                            guard = next_g;
+                        }
+                    }
+                    seen_destinations.insert(destination.clone());
+                    if !prepare_output_file_cached(
+                        &destination,
+                        options.overwrite_mode,
+                        &mut report,
+                        &mut known_dirs,
+                    )
+                    .map_err(|error| io::Error::other(error.to_string()))?
+                    {
+                        return Ok(true);
+                    }
+                    extract_stream_to_destination(
+                        reader,
+                        &destination,
+                        &mut report,
+                        progress,
+                        should_cancel,
+                        options.scan_files,
+                        Some(entry.size),
+                    )
+                    .map_err(|error| io::Error::other(error.to_string()))?;
+                }
+
+                Ok(true)
+            })
+            .map_err(|error| map_sevenz_password_error(path, error, "extract"));
+
+        {
+            let (lock, cvar) = &*queue;
+            if let Ok(mut guard) = lock.lock() {
+                if read_res.is_err() {
+                    cancel_flag.store(true, Ordering::Relaxed);
+                    guard.jobs.clear();
+                }
+                guard.closed = true;
+                cvar.notify_all();
             }
+        }
+        for handle in handles {
+            let _ = handle.join();
+        }
 
-            if !prepare_output_file_cached(
-                &destination,
-                options.overwrite_mode,
-                &mut report,
-                &mut known_dirs,
-            )
-            .map_err(|error| io::Error::other(error.to_string()))?
-            {
-                return Ok(true);
-            }
+        let delta = progress_acc.swap(0, Ordering::Relaxed);
+        if delta > 0 {
+            progress(delta);
+        }
 
-            extract_stream_to_destination(
-                reader,
-                &destination,
-                &mut report,
-                progress,
-                should_cancel,
-                options.scan_files,
-                Some(entry.size),
-            )
-            .map_err(|error| io::Error::other(error.to_string()))?;
+        if let Ok(mut slot) = first_error.lock()
+            && let Some(err_msg) = slot.take()
+        {
+            bail!("{err_msg}");
+        }
+        read_res
+    });
 
-            Ok(true)
-        })
-        .map_err(|error| map_sevenz_password_error(path, error, "extract"))?;
-
+    scope_res?;
+    report.files_written += files_written_acc.load(Ordering::Relaxed) as usize;
     Ok(report)
 }
 
@@ -2591,6 +2900,38 @@ fn create_tar_zst_archive<F>(
 where
     F: FnMut(u64),
 {
+    if options.thread_count > 1 {
+        let encoder = ParallelZstdWriter::new(
+            BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+            options.level.zstd_level() as i32,
+            options.thread_count as usize,
+        )?;
+        let mut builder = TarBuilder::new(encoder);
+        let mut seen_entries = HashSet::new();
+        add_sources_to_tar(
+            &mut builder,
+            sources,
+            report,
+            &mut seen_entries,
+            excluded_paths,
+            excluded_outputs,
+            progress,
+            should_cancel,
+        )?;
+        builder
+            .finish()
+            .with_context(|| "Failed to finalize tar.zst archive")?;
+        let mut buffered = builder
+            .into_inner()
+            .with_context(|| "Failed to finalize tar.zst archive")?
+            .finish()
+            .with_context(|| "Failed to finish parallel zstd stream")?;
+        buffered
+            .flush()
+            .with_context(|| "Failed to flush tar.zst output")?;
+        return Ok(());
+    }
+
     let estimated_bytes = estimate_total_source_bytes_capped(sources, 16 * 1024 * 1024);
     let encoder = create_zstd_encoder(
         BufWriter::with_capacity(2 * 1024 * 1024, output_file),
@@ -3572,18 +3913,32 @@ where
             buffered.flush()?;
         }
         CompressionFormat::Zst => {
-            let mut encoder = create_zstd_encoder(
-                BufWriter::with_capacity(2 * 1024 * 1024, output_file),
-                options,
-                Some(input_len),
-                input_len >= 16 * 1024 * 1024,
-            )?;
-            copy_stream_unallocated(&mut reader, &mut encoder)
-                .with_context(|| format!("Failed to compress {}", source.display()))?;
-            let mut buffered = encoder
-                .finish()
-                .with_context(|| format!("Failed to finalize {}", source.display()))?;
-            buffered.flush()?;
+            if options.thread_count > 1 && input_len >= 8 * 1024 * 1024 {
+                let mut encoder = ParallelZstdWriter::new(
+                    BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+                    options.level.zstd_level() as i32,
+                    options.thread_count as usize,
+                )?;
+                copy_stream_unallocated(&mut reader, &mut encoder)
+                    .with_context(|| format!("Failed to compress {}", source.display()))?;
+                let mut buffered = encoder
+                    .finish()
+                    .with_context(|| format!("Failed to finalize {}", source.display()))?;
+                buffered.flush()?;
+            } else {
+                let mut encoder = create_zstd_encoder(
+                    BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+                    options,
+                    Some(input_len),
+                    input_len >= 16 * 1024 * 1024,
+                )?;
+                copy_stream_unallocated(&mut reader, &mut encoder)
+                    .with_context(|| format!("Failed to compress {}", source.display()))?;
+                let mut buffered = encoder
+                    .finish()
+                    .with_context(|| format!("Failed to finalize {}", source.display()))?;
+                buffered.flush()?;
+            }
         }
         CompressionFormat::Lz4 => {
             if options.thread_count > 1 && input_len >= 2 * 1024 * 1024 {
