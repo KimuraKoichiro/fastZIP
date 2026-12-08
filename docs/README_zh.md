@@ -23,13 +23,13 @@ FastZIP 将多线程 Rust 原生压缩核心与 Tauri v2 桌面工作区结合�
 ## 核心特性
 
 - **原生多线程并行压缩 / 解压引擎**
-  - **零拷贝 `mmap` + `libdeflater` SIMD ZIP 流水线**：多核并行压缩、解压及 CRC-32 完整性核验
-  - **`pigz` 风格并行 GZIP**（单成员 RFC 1952 流）与 **`pbzip2` 风格多流并行 BZip2**，覆盖 `.tar.gz`、`.gz`、`.tar.bz2`、`.bz2`
-  - **多线程 Zstandard (`zstdmt`)、XZ (`xz2`) 与 7-Zip (`sevenz-rust2`)**，以及单文件 LZ4
+  - **零拷贝 `mmap` + `libdeflater` SIMD ZIP 流水线**：内置线程级中央目录缓存、NTFS 空间预分配（`set_len`）、`FILE_FLAG_SEQUENTIAL_SCAN` 顺序预读提示以及海量小文件独立 I/O 落盘线程池
+  - **7-Zip Turbo（`sevenz-turbo` ASM 内核）+ 自动 BCJ2**：集成 7-Zip 原生汇编/参考内核的 LZMA/LZMA2 编解码与自适应多核分块解压，非加密可执行文件自动启用 BCJ2 过滤器
+  - **全流式并行编码与并行解压**：`pigz` 风格并行 GZIP、`pbzip2` 风格多流并行 BZip2 + **`mibz2`** AVX2 SIMD 块并行 BZip2 解压、**`lzma-turbo`** 块并行 XZ 解压（`XzParallelReader`）、**`ParallelLz4Writer` / `ParallelLz4Reader`** 4 MiB 独立块并行 LZ4、多线程 Zstandard（`zstdmt` + 大文件 LDM），结合环形缓冲流水线化 TAR 落盘
   - **零拷贝分卷归档读取**：`SplitVolumeReader` 直接跨越 `*.001`..`NNN` 分卷随机读取，无需临时拼接大文件
 - **桌面工作室界面（Tauri v2 + React）**
-  - **Mineral Paper 浅色 / Deep Pine-Ink 深色双主题**：无左侧边栏、56px 无边框顶部导航与三栏居中锁定、`Bricolage Grotesque` + `JetBrains Mono` 自托管字体及 `Ctrl+K` 命令面板
-  - **X 光旭日透视图与虚拟化归档浏览器**：基于 `@tanstack/react-virtual` 高帧率渲染十万级条目，提供树形 / 平铺 / X 光旭日三视图（按类型与省空间热力透镜）、系统垃圾雷达与一键纯净解压、空格键 QuickLook 快速预览及内存预览抽屉
+  - **Obsidian / Alabaster 一体化桌面工作室**：全贴合无缝顶栏与分段胶囊导航（`motion` 弹性滑块）、`Ctrl+K` 命令面板、`Bricolage Grotesque` + `JetBrains Mono` 自托管字体
+  - **X 光旭日透视图与右侧归档体检坞**：基于 `@tanstack/react-virtual` 高帧率渲染十万级条目，提供树形 / 网格 / 平铺 / X 光旭日四视图、单层套壳压缩包自动钻取、系统垃圾雷达与一键纯净解压、空格键 QuickLook 快速预览及内存预览抽屉
   - **归档差异对比工作台（`Compare`）**：免落盘跨格式对比任意两个归档版本（如 `.zip` 与 `.7z`），实时呈现条目增删改与文本行级差异
   - **跨目录悬浮暂存托盘与场景配方**：支持在文件管理器多目录收集文件悬浮打包，内置 4 组意图配方、速度-体积物理刻度盘与高级参数渐进展开
   - **本地文件管理与单遍多算法哈希校验**：单次读取并发计算 `BLAKE3`（`rayon` 多线程）、`SHA-256` 与 `CRC-32`
@@ -43,13 +43,13 @@ FastZIP 将多线程 Rust 原生压缩核心与 Tauri v2 桌面工作区结合�
 
 | 格式 | 扩展名 | 压缩 | 解压 | 加密 | 分卷 | 多线程加速 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **ZIP** | `.zip` | 是 | 是 | AES | 是 | 是（`mmap` + `libdeflater`） |
-| **7-Zip** | `.7z` | 是 | 是 | AES（含文件名） | 是 | 是 |
-| **Zstandard / Tar.Zst** | `.zst`, `.tar.zst`, `.tzst` | 是 | 是 | — | — | 是（`zstdmt`） |
-| **Gzip / Tar.Gz** | `.gz`, `.tar.gz`, `.tgz` | 是 | 是 | — | — | 是（并行流） |
-| **Bzip2 / Tar.Bz2** | `.bz2`, `.tar.bz2`, `.tbz2` | 是 | 是 | — | — | 是（多流） |
-| **XZ / Tar.Xz** | `.xz`, `.tar.xz`, `.txz` | 是 | 是 | — | — | 是 |
-| **LZ4 / Tar.Lz4** | `.lz4`, `.tar.lz4`, `.tlz4` | 是 | 是 | — | — | Tar + LZ4 |
+| **ZIP** | `.zip` | 是 | 是 | AES | 是 | 是（`mmap` + `libdeflater` + 异步写池） |
+| **7-Zip** | `.7z` | 是 | 是 | AES（含文件名） | 是 | 是（`sevenz-turbo` ASM + BCJ2） |
+| **Zstandard / Tar.Zst** | `.zst`, `.tar.zst`, `.tzst` | 是 | 是 | — | — | 是（`zstdmt` + LDM） |
+| **Gzip / Tar.Gz** | `.gz`, `.tar.gz`, `.tgz` | 是 | 是 | — | — | 是（`zlib-rs` / 并行流） |
+| **Bzip2 / Tar.Bz2** | `.bz2`, `.tar.bz2`, `.tbz2` | 是 | 是 | — | — | 是（多流压缩 + `mibz2` SIMD 解压） |
+| **XZ / Tar.Xz** | `.xz`, `.tar.xz`, `.txz` | 是 | 是 | — | — | 是（`xz2` MT + `lzma-turbo` 并行解压） |
+| **LZ4 / Tar.Lz4** | `.lz4`, `.tar.lz4`, `.tlz4` | 是 | 是 | — | — | 是（4 MiB 独立块双向并行） |
 | **Tar** | `.tar` | 是 | 是 | — | — | — |
 | **ISO 9660** | `.iso` | 否 | 是 | — | — | — |
 | **WIM** | `.wim` | 否 | 仅列出 | — | — | — |

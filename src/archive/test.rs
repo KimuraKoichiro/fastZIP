@@ -4,19 +4,22 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
-use bzip2::read::MultiBzDecoder;
 use flate2::read::MultiGzDecoder;
 use libdeflater::Decompressor as WholeBufferDeflateDecompressor;
-use lz4_flex::frame::FrameDecoder as Lz4FrameDecoder;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use sevenz_rust2::{ArchiveReader as SevenZReader, Password as SevenZPassword};
+use sevenz_turbo::{ArchiveReader as SevenZReader, Password as SevenZPassword};
 use tar::Archive as TarArchive;
-use xz2::read::XzDecoder;
 use zip::{CompressionMethod, ZipArchive};
 use zstd::stream::Decoder as ZstdDecoder;
 
-use super::native::{ARCHIVE_IO_BUF_BYTES, ArchiveInputReader, open_archive_input_reader};
+use super::native::{
+    ARCHIVE_IO_BUF_BYTES, ArchiveInputReader, open_archive_input_reader,
+    open_parallel_xz_reader_for_path,
+};
+use super::parallel_stream::{
+    ParallelLz4Reader, open_parallel_bzip2_reader, parallel_decode_threads,
+};
 use super::{ArchiveFormat, rar::RarBackend, try_mmap_file};
 
 const ZIP_TEST_SIMD_MAX_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
@@ -49,11 +52,11 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::TarBz2 => {
-            let reader = MultiBzDecoder::new(open_archive_input_reader(path)?.0);
+            let reader = open_parallel_bzip2_reader(open_archive_input_reader(path)?.0);
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::TarXz => {
-            let reader = XzDecoder::new(open_archive_input_reader(path)?.0);
+            let reader = open_parallel_xz_reader_for_path(path)?.0;
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::TarZst => {
@@ -61,23 +64,31 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::TarLz4 => {
-            let reader = Lz4FrameDecoder::new(open_archive_input_reader(path)?.0);
+            let reader = ParallelLz4Reader::new(
+                open_archive_input_reader(path)?.0,
+                parallel_decode_threads(),
+            );
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::Gz => test_stream(path, &format, started, || {
             Ok(MultiGzDecoder::new(open_archive_input_reader(path)?.0))
         }),
         ArchiveFormat::Bz2 => test_stream(path, &format, started, || {
-            Ok(MultiBzDecoder::new(open_archive_input_reader(path)?.0))
+            Ok(open_parallel_bzip2_reader(
+                open_archive_input_reader(path)?.0,
+            ))
         }),
         ArchiveFormat::Xz => test_stream(path, &format, started, || {
-            Ok(XzDecoder::new(open_archive_input_reader(path)?.0))
+            open_parallel_xz_reader_for_path(path).map(|(r, _)| r)
         }),
         ArchiveFormat::Zst => test_stream(path, &format, started, || {
             ZstdDecoder::new(open_archive_input_reader(path)?.0).map_err(Into::into)
         }),
         ArchiveFormat::Lz4 => test_stream(path, &format, started, || {
-            Ok(Lz4FrameDecoder::new(open_archive_input_reader(path)?.0))
+            Ok(ParallelLz4Reader::new(
+                open_archive_input_reader(path)?.0,
+                parallel_decode_threads(),
+            ))
         }),
         ArchiveFormat::Wim | ArchiveFormat::Iso => {
             bail!("Integrity testing is not supported for WIM/ISO archives")
@@ -186,7 +197,12 @@ fn test_zip_parallel_mmap(
 
     let outcomes: Vec<std::result::Result<u64, String>> = entries
         .into_par_iter()
-        .map(|entry| test_single_mmap_zip_entry(mmap, &entry, password_ref))
+        .map_init(
+            || None::<ZipArchive<Cursor<&[u8]>>>,
+            |cached_archive, entry| {
+                test_single_mmap_zip_entry(mmap, &entry, password_ref, cached_archive)
+            },
+        )
         .collect();
 
     let mut report = TestReport::new_empty(path, *format, started);
@@ -205,10 +221,11 @@ fn test_zip_parallel_mmap(
     Ok(report)
 }
 
-fn test_single_mmap_zip_entry(
-    mmap: &[u8],
+fn test_single_mmap_zip_entry<'a>(
+    mmap: &'a [u8],
     entry: &PreparedZipTestEntry,
     password: Option<&str>,
+    cached_archive: &mut Option<ZipArchive<Cursor<&'a [u8]>>>,
 ) -> std::result::Result<u64, String> {
     thread_local! {
         static TEST_DECOMP: RefCell<(WholeBufferDeflateDecompressor, Vec<u8>, Vec<u8>)> =
@@ -264,8 +281,14 @@ fn test_single_mmap_zip_entry(
         });
     }
 
-    let mut local_archive = ZipArchive::new(Cursor::new(mmap))
-        .map_err(|e| format!("{}: failed to read ZIP archive: {e}", entry.name))?;
+    let local_archive = match cached_archive {
+        Some(archive) => archive,
+        None => {
+            let parsed = ZipArchive::new(Cursor::new(mmap))
+                .map_err(|e| format!("{}: failed to read ZIP archive: {e}", entry.name))?;
+            cached_archive.insert(parsed)
+        }
+    };
     let mut file = match password {
         Some(pw) => local_archive.by_index_decrypt(entry.index, pw.as_bytes()),
         None => local_archive.by_index(entry.index),
@@ -292,6 +315,8 @@ fn test_7z(
     let (input_reader, _) = open_archive_input_reader(path)?;
     let mut archive = SevenZReader::new(input_reader, sevenz_password)
         .map_err(|e| anyhow!("Failed to open 7z archive {}: {e}", path.display()))?;
+    archive.set_thread_count(parallel_decode_threads() as u32);
+    archive.set_adaptive_lzma2(true);
     let mut report = TestReport::new_empty(path, *format, started);
     let mut buffer = vec![0u8; ARCHIVE_IO_BUF_BYTES];
 

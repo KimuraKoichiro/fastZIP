@@ -23,13 +23,13 @@ FastZIP pairs a multi-threaded Rust compression pipeline with a lightweight Taur
 ## Highlights
 
 - **Parallel Compression & Extraction Engine**
-  - **Zero-copy `mmap` + `libdeflater` SIMD ZIP** pipeline for high-throughput parallel extraction, compression, and CRC-32 verification
-  - **`pigz`-style Parallel GZIP** (RFC 1952 single-member streams) and **`pbzip2`-style Multi-Stream BZip2** across `.tar.gz`, `.gz`, `.tar.bz2`, and `.bz2`
-  - **Multi-threaded Zstandard (`zstdmt`), XZ (`xz2`), and 7-Zip (`sevenz-rust2`)** alongside single-file LZ4
+  - **Zero-copy `mmap` + `libdeflater` SIMD ZIP** pipeline with per-thread central-directory caching, NTFS pre-allocation (`set_len`), `FILE_FLAG_SEQUENTIAL_SCAN`, and decoupled small-file I/O pools for parallel extraction and verification
+  - **7-Zip Turbo (`sevenz-turbo`) + Auto BCJ2**: 7-Zip ASM/reference-ported LZMA/LZMA2 codec with adaptive multi-core block decoding and automatic BCJ2 filtering on non-encrypted executable binaries
+  - **Parallel Stream Codecs across compression & decompression**: `pigz`-style Parallel GZIP (RFC 1952 single-member streams), `pbzip2`-style Parallel BZip2 write + **`mibz2`** SIMD block-parallel BZip2 read, **`lzma-turbo`** block-parallel XZ decode (`XzParallelReader`), **`ParallelLz4Writer` / `ParallelLz4Reader`** 4 MiB independent-block parallel LZ4, and multi-threaded Zstandard (`zstdmt` + LDM for large archives) with pipelined TAR I/O extraction
   - **Zero-copy Split Volumes** (`*.001`..`NNN`) via `SplitVolumeReader` (`Read + Seek`) without temporary file concatenation
 - **Desktop Studio Workspace (Tauri v2 + React)**
-  - **Botanical Archival Studio UI** with Mineral Paper Light and Deep Pine-Ink Dark themes, zero left sidebar, frameless `56px` navigation bar, self-hosted `Bricolage Grotesque` & `JetBrains Mono` variable fonts, and `Ctrl+K` Command Palette
-  - **X-Ray Sunburst Lens & Virtualized Explorer** (`@tanstack/react-virtual`) with tree/flat/sunburst views (Category & Savings Heat lenses), OS-junk Bloat Radar with 1-click Clean Extract, Spacebar QuickLook, and an in-memory Preview Drawer
+  - **Obsidian / Alabaster Studio UI** with integrated seamless surface chrome (`48px` frameless title bar, `motion` spring pill switcher, `Ctrl+K` Command Palette, and self-hosted `Bricolage Grotesque` & `JetBrains Mono` variable fonts)
+  - **X-Ray Sunburst Lens & Explorer Intelligence Dock** (`@tanstack/react-virtual`) with tree/grid/flat/xray views, automatic single-wrapper drill-down, OS-junk Bloat Radar with 1-click Clean Extract, Spacebar QuickLook, and an in-memory Preview Drawer
   - **Archive Diff Studio (`Compare`)** to diff any two archives (even cross-format `.zip` vs `.7z`) in memory with signed size deltas and inline line diffs
   - **Floating Collect Shelf & Intent Compress Studio** with cross-folder staging, 4 goal-oriented recipes (`Universal Share`, `Maximum Vault`, `Warp Backup`, `Clean Code Drop`), tactile Speed-Size dial, and progressive disclosure
   - **Local File Manager & Single-Pass Checksums** computing `BLAKE3` (`rayon`), `SHA-256`, and `CRC-32` simultaneously in one read pass
@@ -43,13 +43,13 @@ FastZIP pairs a multi-threaded Rust compression pipeline with a lightweight Taur
 
 | Format | Extensions | Compress | Extract | Encryption | Split Volumes | Multi-Threaded |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **ZIP** | `.zip` | Yes | Yes | AES | Yes | Yes (`mmap` + `libdeflater`) |
-| **7-Zip** | `.7z` | Yes | Yes | AES (+ filenames) | Yes | Yes |
-| **Zstandard / Tar.Zst** | `.zst`, `.tar.zst`, `.tzst` | Yes | Yes | — | — | Yes (`zstdmt`) |
-| **Gzip / Tar.Gz** | `.gz`, `.tar.gz`, `.tgz` | Yes | Yes | — | — | Yes (parallel streams) |
-| **Bzip2 / Tar.Bz2** | `.bz2`, `.tar.bz2`, `.tbz2` | Yes | Yes | — | — | Yes (multi-stream) |
-| **XZ / Tar.Xz** | `.xz`, `.tar.xz`, `.txz` | Yes | Yes | — | — | Yes |
-| **LZ4 / Tar.Lz4** | `.lz4`, `.tar.lz4`, `.tlz4` | Yes | Yes | — | — | Tar + LZ4 |
+| **ZIP** | `.zip` | Yes | Yes | AES | Yes | Yes (`mmap` + `libdeflater` + I/O pool) |
+| **7-Zip** | `.7z` | Yes | Yes | AES (+ filenames) | Yes | Yes (`sevenz-turbo` ASM + BCJ2) |
+| **Zstandard / Tar.Zst** | `.zst`, `.tar.zst`, `.tzst` | Yes | Yes | — | — | Yes (`zstdmt` + LDM) |
+| **Gzip / Tar.Gz** | `.gz`, `.tar.gz`, `.tgz` | Yes | Yes | — | — | Yes (`zlib-rs` / parallel streams) |
+| **Bzip2 / Tar.Bz2** | `.bz2`, `.tar.bz2`, `.tbz2` | Yes | Yes | — | — | Yes (`pbzip2` + `mibz2` SIMD decode) |
+| **XZ / Tar.Xz** | `.xz`, `.tar.xz`, `.txz` | Yes | Yes | — | — | Yes (`xz2` MT + `lzma-turbo` decode) |
+| **LZ4 / Tar.Lz4** | `.lz4`, `.tar.lz4`, `.tlz4` | Yes | Yes | — | — | Yes (parallel 4 MiB blocks) |
 | **Tar** | `.tar` | Yes | Yes | — | — | — |
 | **ISO 9660** | `.iso` | No | Yes | — | — | — |
 | **WIM** | `.wim` | No | List only | — | — | — |
@@ -162,8 +162,8 @@ fastZIP/
 ├── src/
 │   ├── archive/
 │   │   ├── mod.rs             # Core types, mmap + libdeflater SIMD ZIP pipeline, exclusions
-│   │   ├── native.rs          # Native codec backends (ZIP, 7z, tar.*, gz, bz2, xz, zst, lz4)
-│   │   ├── parallel_stream.rs # ParallelGzipWriter & multi-stream ParallelBzip2Writer
+│   │   ├── native.rs          # Sequential-scan I/O & parallel stream routing across all formats
+│   │   ├── parallel_stream.rs # ParallelGzipWriter, ParallelBzip2Writer, mibz2 & ParallelLz4 codecs
 │   │   ├── split_reader.rs    # Zero-copy Read + Seek adapter over *.001..NNN volumes
 │   │   ├── preview.rs         # In-memory entry preview (text, images, binary hex)
 │   │   ├── test.rs            # Multi-threaded mmap archive integrity verifier

@@ -19,7 +19,7 @@ use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -43,15 +43,16 @@ use libdeflater::CompressionLvl as WholeBufferDeflateLevel;
 use libdeflater::Compressor as WholeBufferDeflateCompressor;
 use libdeflater::Decompressor as WholeBufferDeflateDecompressor;
 use native::{ArchiveInputReader, open_archive_input_reader};
-use parallel_stream::{ParallelBzip2Writer, ParallelGzipWriter};
-use sevenz_rust2::encoder_options::{
+use parallel_stream::{ParallelBzip2Writer, ParallelGzipWriter, ParallelLz4Writer};
+use sevenz_turbo::encoder_options::{
     AesEncoderOptions as SevenZAesEncoderOptions, Lzma2Options as SevenZLzma2Options,
 };
-use sevenz_rust2::{
+use sevenz_turbo::{
     Archive as SevenZArchive, ArchiveEntry as SevenZArchiveEntry, ArchiveReader as SevenZReader,
     ArchiveWriter as SevenZWriter, BlockDecoder as SevenZBlockDecoder,
-    EncoderConfiguration as SevenZEncoderConfiguration, EncoderMethod as SevenZEncoderMethod,
-    Password as SevenZPassword, SourceReader as SevenZSourceReader,
+    BlockErrorKind as SevenZBlockErrorKind, EncoderConfiguration as SevenZEncoderConfiguration,
+    EncoderMethod as SevenZEncoderMethod, Password as SevenZPassword,
+    SourceReader as SevenZSourceReader,
 };
 use tar::Archive as TarArchive;
 use tar::{Builder as TarBuilder, Header as TarHeader, HeaderMode as TarHeaderMode};
@@ -1031,51 +1032,285 @@ where
     R: Read,
     F: FnMut(u64),
 {
+    const TAR_PIPELINE_INLINE_MAX_BYTES: u64 = 2 * 1024 * 1024;
+    const TAR_BUFFER_RECYCLE_CAP: usize = 32;
+
+    struct TarWriteJob {
+        destination: PathBuf,
+        data: Vec<u8>,
+    }
+
+    struct TarWriteQueue {
+        jobs: VecDeque<TarWriteJob>,
+        closed: bool,
+        inflight: usize,
+    }
+
     let mut archive = TarArchive::new(reader);
     let mut report = ExtractionReport::new(options.output_dir.clone());
     let mut known_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut seen_destinations: HashSet<PathBuf> = HashSet::new();
 
-    for entry in archive
-        .entries()
-        .context("Failed to enumerate TAR entries")?
-    {
-        ensure_not_canceled(should_cancel)?;
-        let mut entry = entry.context("Failed to read TAR entry")?;
-        let safe_path = sanitize_relative_path(&entry.path().context("Invalid TAR path")?);
-        if safe_path.as_os_str().is_empty() {
-            continue;
+    let cpu_count = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let io_threads = (cpu_count / 4).clamp(4, 8);
+    let max_queued = io_threads.saturating_mul(4);
+
+    let queue = Arc::new((
+        Mutex::new(TarWriteQueue {
+            jobs: VecDeque::new(),
+            closed: false,
+            inflight: 0,
+        }),
+        Condvar::new(),
+    ));
+    let recycled_bufs = Arc::new(Mutex::new(Vec::<Vec<u8>>::with_capacity(
+        TAR_BUFFER_RECYCLE_CAP,
+    )));
+    let progress_acc = Arc::new(AtomicU64::new(0));
+    let files_written_acc = Arc::new(AtomicU64::new(0));
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    let first_error = Arc::new(Mutex::new(Option::<String>::None));
+
+    let scope_res = std::thread::scope(|scope| -> Result<()> {
+        let mut handles = Vec::with_capacity(io_threads);
+        for _ in 0..io_threads {
+            let q = Arc::clone(&queue);
+            let recycle = Arc::clone(&recycled_bufs);
+            let prog = Arc::clone(&progress_acc);
+            let fw = Arc::clone(&files_written_acc);
+            let cancel = Arc::clone(&cancel_flag);
+            let err_slot = Arc::clone(&first_error);
+            handles.push(scope.spawn(move || {
+                loop {
+                    let mut job = {
+                        let (lock, cvar) = &*q;
+                        let Ok(mut guard) = lock.lock() else {
+                            break;
+                        };
+                        while guard.jobs.is_empty() && !guard.closed {
+                            guard = match cvar.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                        match guard.jobs.pop_front() {
+                            Some(j) => {
+                                cvar.notify_all();
+                                j
+                            }
+                            None => break,
+                        }
+                    };
+
+                    if !cancel.load(Ordering::Relaxed) {
+                        let write_res = (|| -> io::Result<()> {
+                            let mut out = File::create(&job.destination)?;
+                            if job.data.len() >= 64 * 1024 {
+                                let _ = out.set_len(job.data.len() as u64);
+                            }
+                            out.write_all(&job.data)?;
+                            Ok(())
+                        })();
+
+                        match write_res {
+                            Ok(()) => {
+                                if !job.data.is_empty() {
+                                    prog.fetch_add(job.data.len() as u64, Ordering::Relaxed);
+                                }
+                                fw.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Err(err) => {
+                                let _ = fs::remove_file(&job.destination);
+                                cancel.store(true, Ordering::Relaxed);
+                                if let Ok(mut slot) = err_slot.lock()
+                                    && slot.is_none()
+                                {
+                                    *slot = Some(format!(
+                                        "Failed to write {}: {err}",
+                                        job.destination.display()
+                                    ));
+                                }
+                            }
+                        }
+                    }
+
+                    if job.data.capacity() <= TAR_PIPELINE_INLINE_MAX_BYTES as usize
+                        && let Ok(mut pool) = recycle.lock()
+                        && pool.len() < TAR_BUFFER_RECYCLE_CAP
+                    {
+                        job.data.clear();
+                        pool.push(job.data);
+                    }
+
+                    let (lock, cvar) = &*q;
+                    if let Ok(mut guard) = lock.lock() {
+                        guard.inflight = guard.inflight.saturating_sub(1);
+                        cvar.notify_all();
+                    }
+                }
+            }));
         }
 
-        if plan.should_skip(&safe_path) {
-            continue;
+        let read_res = (|| -> Result<()> {
+            for entry in archive
+                .entries()
+                .context("Failed to enumerate TAR entries")?
+            {
+                let delta = progress_acc.swap(0, Ordering::Relaxed);
+                if delta > 0 {
+                    progress(delta);
+                }
+                if should_cancel() || cancel_flag.load(Ordering::Relaxed) {
+                    cancel_flag.store(true, Ordering::Relaxed);
+                    bail!("Operation canceled");
+                }
+
+                let mut entry = entry.context("Failed to read TAR entry")?;
+                let safe_path = sanitize_relative_path(&entry.path().context("Invalid TAR path")?);
+                if safe_path.as_os_str().is_empty() {
+                    continue;
+                }
+                if plan.should_skip(&safe_path) {
+                    continue;
+                }
+
+                let destination = resolve_output_path(&safe_path, options, plan)?;
+                let is_dir = entry.header().entry_type().is_dir();
+                if is_dir {
+                    ensure_directory_cached(&destination, &mut report, &mut known_dirs)?;
+                    continue;
+                }
+
+                if let Some(parent) = destination.parent() {
+                    ensure_directory_cached(parent, &mut report, &mut known_dirs)?;
+                }
+
+                let entry_size = entry.header().size().ok();
+                let can_pipeline = !options.scan_files
+                    && entry_size.is_some_and(|s| s <= TAR_PIPELINE_INLINE_MAX_BYTES)
+                    && !destination.exists()
+                    && seen_destinations.insert(destination.clone());
+
+                if can_pipeline {
+                    let expected = entry_size.unwrap_or(0) as usize;
+                    let mut buf = recycled_bufs
+                        .lock()
+                        .ok()
+                        .and_then(|mut pool| pool.pop())
+                        .unwrap_or_default();
+                    buf.clear();
+                    if buf.capacity() < expected {
+                        buf.reserve(expected);
+                    }
+                    entry
+                        .read_to_end(&mut buf)
+                        .with_context(|| format!("Failed to extract {}", destination.display()))?;
+
+                    let (lock, cvar) = &*queue;
+                    let mut guard = lock.lock().map_err(|_| anyhow!("TAR I/O lock poisoned"))?;
+                    while guard.jobs.len() >= max_queued && !guard.closed {
+                        if should_cancel() || cancel_flag.load(Ordering::Relaxed) {
+                            cancel_flag.store(true, Ordering::Relaxed);
+                            bail!("Operation canceled");
+                        }
+                        let (next_g, _) = cvar
+                            .wait_timeout(guard, Duration::from_millis(12))
+                            .map_err(|_| anyhow!("TAR I/O wait poisoned"))?;
+                        guard = next_g;
+                    }
+                    if cancel_flag.load(Ordering::Relaxed) || guard.closed {
+                        bail!("Operation canceled");
+                    }
+                    guard.inflight += 1;
+                    guard.jobs.push_back(TarWriteJob {
+                        destination,
+                        data: buf,
+                    });
+                    cvar.notify_one();
+                } else {
+                    {
+                        let (lock, cvar) = &*queue;
+                        let mut guard =
+                            lock.lock().map_err(|_| anyhow!("TAR I/O lock poisoned"))?;
+                        while guard.inflight > 0 {
+                            let delta = progress_acc.swap(0, Ordering::Relaxed);
+                            if delta > 0 {
+                                progress(delta);
+                            }
+                            if should_cancel() {
+                                cancel_flag.store(true, Ordering::Relaxed);
+                                guard.jobs.clear();
+                                guard.closed = true;
+                                cvar.notify_all();
+                                bail!("Operation canceled");
+                            }
+                            if cancel_flag.load(Ordering::Relaxed) {
+                                guard.jobs.clear();
+                                guard.closed = true;
+                                cvar.notify_all();
+                                break;
+                            }
+                            let (next_g, _) = cvar
+                                .wait_timeout(guard, Duration::from_millis(12))
+                                .map_err(|_| anyhow!("TAR I/O wait poisoned"))?;
+                            guard = next_g;
+                        }
+                    }
+                    seen_destinations.insert(destination.clone());
+                    if !prepare_output_file_cached(
+                        &destination,
+                        options.overwrite_mode,
+                        &mut report,
+                        &mut known_dirs,
+                    )? {
+                        continue;
+                    }
+                    extract_stream_to_destination(
+                        &mut entry,
+                        &destination,
+                        &mut report,
+                        progress,
+                        should_cancel,
+                        options.scan_files,
+                        entry_size,
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+
+        {
+            let (lock, cvar) = &*queue;
+            if let Ok(mut guard) = lock.lock() {
+                if read_res.is_err() {
+                    cancel_flag.store(true, Ordering::Relaxed);
+                    guard.jobs.clear();
+                }
+                guard.closed = true;
+                cvar.notify_all();
+            }
+        }
+        for handle in handles {
+            let _ = handle.join();
         }
 
-        let destination = resolve_output_path(&safe_path, options, plan)?;
-        let is_dir = entry.header().entry_type().is_dir();
-        if is_dir {
-            ensure_directory_cached(&destination, &mut report, &mut known_dirs)?;
-            continue;
+        let delta = progress_acc.swap(0, Ordering::Relaxed);
+        if delta > 0 {
+            progress(delta);
         }
 
-        if !prepare_output_file_cached(
-            &destination,
-            options.overwrite_mode,
-            &mut report,
-            &mut known_dirs,
-        )? {
-            continue;
+        if let Ok(mut slot) = first_error.lock()
+            && let Some(err_msg) = slot.take()
+        {
+            bail!("{err_msg}");
         }
+        read_res
+    });
 
-        extract_stream_to_destination(
-            &mut entry,
-            &destination,
-            &mut report,
-            progress,
-            should_cancel,
-            options.scan_files,
-        )?;
-    }
-
+    scope_res?;
+    report.files_written += files_written_acc.load(Ordering::Relaxed) as usize;
     Ok(report)
 }
 
@@ -1088,19 +1323,28 @@ fn sevenz_password_from_option(password: Option<&str>) -> SevenZPassword {
 
 fn map_sevenz_password_error(
     path: &Path,
-    error: sevenz_rust2::Error,
+    error: sevenz_turbo::Error,
     action: &str,
 ) -> anyhow::Error {
-    match error {
-        sevenz_rust2::Error::PasswordRequired => anyhow!(
+    if error.is_password_required() {
+        anyhow!(
             "Failed to {action} 7Z archive {}: a password is required",
             path.display()
-        ),
-        sevenz_rust2::Error::MaybeBadPassword(_) => anyhow!(
+        )
+    } else if matches!(
+        error,
+        sevenz_turbo::Error::MaybeBadPassword(_)
+            | sevenz_turbo::Error::BlockDecode {
+                kind: SevenZBlockErrorKind::Password,
+                ..
+            }
+    ) {
+        anyhow!(
             "Failed to {action} 7Z archive {}: the password is incorrect",
             path.display()
-        ),
-        other => anyhow!("Failed to {action} 7Z archive {}: {other}", path.display()),
+        )
+    } else {
+        anyhow!("Failed to {action} 7Z archive {}: {error}", path.display())
     }
 }
 
@@ -1309,6 +1553,7 @@ where
             continue;
         }
 
+        let entry_expected_size = Some(entry.size());
         extract_stream_to_destination(
             &mut entry,
             &destination,
@@ -1316,6 +1561,7 @@ where
             progress,
             should_cancel,
             options.scan_files,
+            entry_expected_size,
         )?;
     }
 
@@ -1446,6 +1692,60 @@ where
         }
     }
 
+    const ZIP_WRITE_POOL_MIN_FILES: usize = 128;
+    const ZIP_WRITE_POOL_INLINE_MAX_BYTES: usize = 2 * 1024 * 1024;
+    const ZIP_WRITE_POOL_RECYCLE_CAP: usize = 32;
+
+    struct ZipWriteJob {
+        destination: PathBuf,
+        data: Vec<u8>,
+    }
+
+    struct ZipWriteQueue {
+        jobs: VecDeque<ZipWriteJob>,
+        closed: bool,
+    }
+
+    struct ZipWritePool {
+        queue: Arc<(Mutex<ZipWriteQueue>, Condvar)>,
+        recycle: Arc<Mutex<Vec<Vec<u8>>>>,
+        max_queued: usize,
+    }
+
+    impl ZipWritePool {
+        fn enqueue(&self, destination: PathBuf, slice: &[u8], cancel: &AtomicBool) -> Result<()> {
+            let mut buf = self
+                .recycle
+                .lock()
+                .ok()
+                .and_then(|mut pool| pool.pop())
+                .unwrap_or_default();
+            buf.clear();
+            buf.extend_from_slice(slice);
+
+            let (lock, cvar) = &*self.queue;
+            let mut guard = lock.lock().map_err(|_| anyhow!("ZIP I/O lock poisoned"))?;
+            while guard.jobs.len() >= self.max_queued && !guard.closed {
+                if cancel.load(Ordering::Relaxed) {
+                    bail!("Operation canceled");
+                }
+                let (next_g, _) = cvar
+                    .wait_timeout(guard, Duration::from_millis(12))
+                    .map_err(|_| anyhow!("ZIP I/O wait poisoned"))?;
+                guard = next_g;
+            }
+            if cancel.load(Ordering::Relaxed) || guard.closed {
+                bail!("Operation canceled");
+            }
+            guard.jobs.push_back(ZipWriteJob {
+                destination,
+                data: buf,
+            });
+            cvar.notify_one();
+            Ok(())
+        }
+    }
+
     let total_uncompressed: u64 = prepared_files.iter().map(|f| f.uncompressed_size).sum();
     let use_parallel =
         prepared_files.len() > 1 && total_uncompressed >= ZIP_EXTRACT_PAR_MIN_TOTAL_BYTES;
@@ -1455,24 +1755,148 @@ where
 
     if use_parallel {
         let finished_flag = AtomicBool::new(false);
+        let use_write_pool = prepared_files.len() >= ZIP_WRITE_POOL_MIN_FILES;
+        let cpu_count = thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let io_threads = (cpu_count / 4).clamp(4, 8);
+        let write_queue = Arc::new((
+            Mutex::new(ZipWriteQueue {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let recycle_pool = Arc::new(Mutex::new(Vec::<Vec<u8>>::with_capacity(
+            ZIP_WRITE_POOL_RECYCLE_CAP,
+        )));
+        let io_error = Arc::new(Mutex::new(Option::<String>::None));
+        let write_pool = use_write_pool.then(|| ZipWritePool {
+            queue: Arc::clone(&write_queue),
+            recycle: Arc::clone(&recycle_pool),
+            max_queued: io_threads.saturating_mul(8),
+        });
+
         let worker_result: Result<()> = std::thread::scope(|scope| {
+            let mut io_handles = Vec::new();
+            if use_write_pool {
+                for _ in 0..io_threads {
+                    let q = Arc::clone(&write_queue);
+                    let recycle = Arc::clone(&recycle_pool);
+                    let cancel_ref = &cancel_flag;
+                    let prog_ref = &progress_acc;
+                    let err_slot = Arc::clone(&io_error);
+                    io_handles.push(scope.spawn(move || {
+                        loop {
+                            let mut job = {
+                                let (lock, cvar) = &*q;
+                                let Ok(mut guard) = lock.lock() else {
+                                    break;
+                                };
+                                while guard.jobs.is_empty() && !guard.closed {
+                                    guard = match cvar.wait(guard) {
+                                        Ok(g) => g,
+                                        Err(_) => return,
+                                    };
+                                }
+                                match guard.jobs.pop_front() {
+                                    Some(j) => {
+                                        cvar.notify_all();
+                                        j
+                                    }
+                                    None => break,
+                                }
+                            };
+
+                            if !cancel_ref.load(Ordering::Relaxed) {
+                                let res = (|| -> io::Result<()> {
+                                    let mut out = File::create(&job.destination)?;
+                                    if job.data.len() >= 64 * 1024 {
+                                        let _ = out.set_len(job.data.len() as u64);
+                                    }
+                                    out.write_all(&job.data)?;
+                                    Ok(())
+                                })();
+                                match res {
+                                    Ok(()) => {
+                                        if !job.data.is_empty() {
+                                            prog_ref.fetch_add(
+                                                job.data.len() as u64,
+                                                Ordering::Relaxed,
+                                            );
+                                        }
+                                    }
+                                    Err(err) => {
+                                        let _ = fs::remove_file(&job.destination);
+                                        cancel_ref.store(true, Ordering::Relaxed);
+                                        if let Ok(mut slot) = err_slot.lock()
+                                            && slot.is_none()
+                                        {
+                                            *slot = Some(format!(
+                                                "Failed to write {}: {err}",
+                                                job.destination.display()
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+
+                            if job.data.capacity() <= ZIP_WRITE_POOL_INLINE_MAX_BYTES
+                                && let Ok(mut pool) = recycle.lock()
+                                && pool.len() < ZIP_WRITE_POOL_RECYCLE_CAP
+                            {
+                                job.data.clear();
+                                pool.push(job.data);
+                            }
+                        }
+                    }));
+                }
+            }
+
             let handle = scope.spawn(|| -> Result<()> {
-                let res = prepared_files.par_iter().try_for_each(|entry| {
-                    if cancel_flag.load(Ordering::Relaxed) {
-                        bail!("Operation canceled");
+                let res = prepared_files.par_iter().try_for_each_init(
+                    || None::<ZipArchive<Cursor<&[u8]>>>,
+                    |cached_archive, entry| {
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            bail!("Operation canceled");
+                        }
+                        extract_single_mmap_zip_entry(
+                            mmap,
+                            path,
+                            entry,
+                            options,
+                            cached_archive,
+                            &|destination, data| {
+                                if let Some(pool) = write_pool.as_ref()
+                                    && data.len() <= ZIP_WRITE_POOL_INLINE_MAX_BYTES
+                                {
+                                    pool.enqueue(destination.to_path_buf(), data, &cancel_flag)?;
+                                    return Ok(true);
+                                }
+                                Ok(false)
+                            },
+                            &mut |delta| {
+                                progress_acc.fetch_add(delta, Ordering::Relaxed);
+                            },
+                            &mut || cancel_flag.load(Ordering::Relaxed),
+                        )?;
+                        Ok(())
+                    },
+                );
+                {
+                    let (lock, cvar) = &*write_queue;
+                    if let Ok(mut guard) = lock.lock() {
+                        if res.is_err() {
+                            cancel_flag.store(true, Ordering::Relaxed);
+                            guard.jobs.clear();
+                        }
+                        guard.closed = true;
+                        cvar.notify_all();
                     }
-                    extract_single_mmap_zip_entry(
-                        mmap,
-                        path,
-                        entry,
-                        options,
-                        &mut |delta| {
-                            progress_acc.fetch_add(delta, Ordering::Relaxed);
-                        },
-                        &mut || cancel_flag.load(Ordering::Relaxed),
-                    )?;
-                    Ok(())
-                });
+                }
+                for io_h in io_handles {
+                    let _ = io_h.join();
+                }
                 finished_flag.store(true, Ordering::Release);
                 res
             });
@@ -1492,12 +1916,19 @@ where
             if delta > 0 {
                 progress(delta);
             }
+            if let Ok(mut slot) = io_error.lock()
+                && let Some(err_msg) = slot.take()
+            {
+                let _ = handle.join();
+                bail!("{err_msg}");
+            }
             handle
                 .join()
                 .map_err(|_| anyhow!("Parallel ZIP extraction worker panicked"))?
         });
         worker_result?;
     } else {
+        let mut cached_archive: Option<ZipArchive<Cursor<&[u8]>>> = None;
         for entry in &prepared_files {
             if should_cancel() {
                 cancel_flag.store(true, Ordering::Relaxed);
@@ -1508,6 +1939,8 @@ where
                 path,
                 entry,
                 options,
+                &mut cached_archive,
+                &|_, _| Ok(false),
                 &mut *progress,
                 &mut *should_cancel,
             )?;
@@ -1518,11 +1951,13 @@ where
     Ok(report)
 }
 
-fn extract_single_mmap_zip_entry<F, C>(
-    mmap: &[u8],
+fn extract_single_mmap_zip_entry<'a, F, C>(
+    mmap: &'a [u8],
     archive_path: &Path,
     entry: &PreparedZipExtractEntry,
     options: &ExtractOptions,
+    cached_archive: &mut Option<ZipArchive<Cursor<&'a [u8]>>>,
+    try_enqueue_write: &dyn Fn(&Path, &[u8]) -> Result<bool>,
     progress: &mut F,
     should_cancel: &mut C,
 ) -> Result<()>
@@ -1535,12 +1970,8 @@ where
     }
 
     thread_local! {
-        static EXTRACT_ZIP_TLS: RefCell<(WholeBufferDeflateDecompressor, Vec<u8>, Vec<u8>)> =
-            RefCell::new((
-                WholeBufferDeflateDecompressor::new(),
-                Vec::new(),
-                vec![0u8; native::ARCHIVE_IO_BUF_BYTES],
-            ));
+        static EXTRACT_ZIP_TLS: RefCell<(WholeBufferDeflateDecompressor, Vec<u8>)> =
+            RefCell::new((WholeBufferDeflateDecompressor::new(), Vec::new()));
     }
 
     if !entry.encrypted
@@ -1574,6 +2005,9 @@ where
                 .and_then(|n| n.to_str())
                 .unwrap_or("unknown");
             amsi_scan_data(file_name, slice, options)?;
+            if !entry.atomic_replace && try_enqueue_write(&entry.destination, slice)? {
+                return Ok(());
+            }
             write_extracted_bytes_to_path(
                 &entry.destination,
                 slice,
@@ -1586,7 +2020,7 @@ where
 
         let target_len = entry.uncompressed_size as usize;
         return EXTRACT_ZIP_TLS.with(|cell| {
-            let (decompressor, out_buf, _) = &mut *cell.borrow_mut();
+            let (decompressor, out_buf) = &mut *cell.borrow_mut();
             let required = target_len.max(1);
             if out_buf.len() < required {
                 out_buf.resize(required, 0);
@@ -1615,6 +2049,9 @@ where
                 .and_then(|n| n.to_str())
                 .unwrap_or("unknown");
             amsi_scan_data(file_name, data, options)?;
+            if !entry.atomic_replace && try_enqueue_write(&entry.destination, data)? {
+                return Ok(());
+            }
             write_extracted_bytes_to_path(
                 &entry.destination,
                 data,
@@ -1626,15 +2063,23 @@ where
         });
     }
 
-    let mut local_archive = ZipArchive::new(Cursor::new(mmap))
-        .with_context(|| format!("Failed to read ZIP archive {}", archive_path.display()))?;
+    let local_archive = match cached_archive {
+        Some(archive) => archive,
+        None => {
+            let parsed = ZipArchive::new(Cursor::new(mmap)).with_context(|| {
+                format!("Failed to read ZIP archive {}", archive_path.display())
+            })?;
+            cached_archive.insert(parsed)
+        }
+    };
     let mut reader = open_zip_entry_by_index_seek(
-        &mut local_archive,
+        local_archive,
         entry.index,
         options.password(),
         archive_path,
         "extract",
     )?;
+    let entry_expected_size = Some(entry.uncompressed_size);
     let mut report = ExtractionReport::new(options.output_dir.clone());
     extract_stream_to_destination(
         &mut reader,
@@ -1643,6 +2088,7 @@ where
         progress,
         should_cancel,
         options.scan_files,
+        entry_expected_size,
     )?;
     Ok(())
 }
@@ -1658,7 +2104,7 @@ where
     F: FnMut(u64),
     C: FnMut() -> bool,
 {
-    const WRITE_CHUNK_BYTES: usize = 64 * 1024;
+    const WRITE_CHUNK_BYTES: usize = 4 * 1024 * 1024;
     if should_cancel() {
         bail!("Operation canceled");
     }
@@ -1672,6 +2118,9 @@ where
     let write_res = (|| -> Result<()> {
         let mut out = File::create(&target_path)
             .with_context(|| format!("Failed to create {}", target_path.display()))?;
+        if data.len() >= 64 * 1024 {
+            let _ = out.set_len(data.len() as u64);
+        }
         if !atomic_replace && data.len() <= WRITE_CHUNK_BYTES {
             out.write_all(data)
                 .with_context(|| format!("Failed to write {}", target_path.display()))?;
@@ -1752,6 +2201,7 @@ where
             progress,
             should_cancel,
             options.scan_files,
+            None,
         )?;
     }
 
@@ -1805,6 +2255,10 @@ where
     let mut report = ExtractionReport::new(options.output_dir.clone());
     let mut known_dirs: HashSet<PathBuf> = HashSet::new();
 
+    let cpu_count = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+
     if is_single_file && archive_reader.archive().blocks.len() > 1 {
         let parsed = archive_reader.archive().clone();
         drop(archive_reader);
@@ -1841,6 +2295,7 @@ where
                     progress,
                     should_cancel,
                     options.scan_files,
+                    Some(0),
                 )?;
             } else if let Some(parent) = destination.parent() {
                 ensure_directory_cached(parent, &mut report, &mut known_dirs)?;
@@ -1848,9 +2303,6 @@ where
         }
 
         let block_count = parsed.blocks.len();
-        let cpu_count = thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
         let threads_per_block = (cpu_count / block_count.max(1)).clamp(1, 8) as u32;
         let files_written_acc = AtomicU64::new(report.files_written as u64);
         let progress_acc = AtomicU64::new(0);
@@ -1872,7 +2324,8 @@ where
                             &parsed,
                             &password,
                             &mut source,
-                        );
+                        )
+                        .with_adaptive_lzma2();
                         decoder
                             .for_each_entries(&mut |entry, reader| {
                                 if cancel_flag.load(Ordering::Relaxed) {
@@ -1940,6 +2393,7 @@ where
                                     &mut on_delta,
                                     &mut check_cancel,
                                     options.scan_files,
+                                    Some(entry.size),
                                 )
                                 .map_err(|error| io::Error::other(error.to_string()))?;
                                 files_written_acc.fetch_add(
@@ -1977,6 +2431,9 @@ where
         report.files_written = files_written_acc.load(Ordering::Relaxed) as usize;
         return Ok(report);
     }
+
+    archive_reader.set_thread_count(cpu_count.clamp(1, 16) as u32);
+    archive_reader.set_adaptive_lzma2(true);
 
     archive_reader
         .for_each_entries(|entry, reader| {
@@ -2031,6 +2488,7 @@ where
                 progress,
                 should_cancel,
                 options.scan_files,
+                Some(entry.size),
             )
             .map_err(|error| io::Error::other(error.to_string()))?;
 
@@ -2061,6 +2519,8 @@ fn create_xz_encoder<W: Write>(writer: W, options: &CompressionOptions) -> Resul
 fn create_zstd_encoder<W: Write>(
     writer: W,
     options: &CompressionOptions,
+    pledged_src_size: Option<u64>,
+    enable_ldm: bool,
 ) -> Result<ZstdEncoder<'static, W>> {
     let level = options.level.zstd_level() as i32;
     let thread_count = options.thread_count.max(1);
@@ -2071,7 +2531,20 @@ fn create_zstd_encoder<W: Write>(
             .multithread(thread_count)
             .with_context(|| format!("Failed to enable {thread_count} threads for Zstd"))?;
     }
+    if let Some(size) = pledged_src_size {
+        let _ = encoder.set_pledged_src_size(Some(size));
+    }
+    if enable_ldm {
+        let _ = encoder.long_distance_matching(true);
+    }
     Ok(encoder)
+}
+
+fn estimate_total_source_bytes(sources: &[PathBuf]) -> u64 {
+    sources
+        .iter()
+        .filter_map(|s| estimate_dir_size(s).ok())
+        .sum()
 }
 
 fn create_tar_zst_archive<F>(
@@ -2087,9 +2560,12 @@ fn create_tar_zst_archive<F>(
 where
     F: FnMut(u64),
 {
+    let estimated_bytes = estimate_total_source_bytes(sources);
     let encoder = create_zstd_encoder(
         BufWriter::with_capacity(2 * 1024 * 1024, output_file),
         options,
+        None,
+        estimated_bytes >= 16 * 1024 * 1024,
     )?;
     let mut builder = TarBuilder::new(encoder);
     let mut seen_entries = HashSet::new();
@@ -2130,7 +2606,37 @@ fn create_tar_lz4_archive<F>(
 where
     F: FnMut(u64),
 {
-    let _ = options;
+    if options.thread_count > 1 {
+        let encoder = ParallelLz4Writer::new(
+            BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+            options.thread_count as usize,
+        )?;
+        let mut builder = TarBuilder::new(encoder);
+        let mut seen_entries = HashSet::new();
+        add_sources_to_tar(
+            &mut builder,
+            sources,
+            report,
+            &mut seen_entries,
+            excluded_paths,
+            excluded_outputs,
+            progress,
+            should_cancel,
+        )?;
+        builder
+            .finish()
+            .with_context(|| "Failed to finalize tar.lz4 archive")?;
+        let mut buffered = builder
+            .into_inner()
+            .with_context(|| "Failed to finalize tar.lz4 archive")?
+            .finish()
+            .with_context(|| "Failed to finish parallel lz4 frame")?;
+        buffered
+            .flush()
+            .with_context(|| "Failed to flush tar.lz4 output")?;
+        return Ok(());
+    }
+
     let frame_info = Lz4FrameInfo::new()
         .block_size(Lz4BlockSize::Max4MB)
         .block_mode(Lz4BlockMode::Independent);
@@ -2293,6 +2799,7 @@ struct ZipWorkerTask {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SevenZCompressionStrategy {
     SolidLzma2,
+    SolidBcj2Lzma2,
     Copy,
 }
 
@@ -2360,7 +2867,7 @@ where
         }
 
         if self.reader.is_none() {
-            self.reader = Some(File::open(&self.path)?);
+            self.reader = Some(native::open_file_sequential(&self.path)?);
         }
 
         let bytes_read = self.reader.as_mut().unwrap().read(buf)?;
@@ -2392,6 +2899,8 @@ where
     let mut writer = SevenZWriter::new(output_file).context("Failed to initialize 7Z writer")?;
     writer.set_encrypt_header(options.encrypt_file_names && options.password().is_some());
     let lzma2_methods = sevenz_lzma2_methods(options);
+    let allow_bcj2 = options.password().is_none();
+    let bcj2_methods = sevenz_bcj2_lzma2_methods(options);
     let copy_methods = sevenz_copy_methods(options);
     writer.set_content_methods(lzma2_methods.clone());
 
@@ -2414,6 +2923,7 @@ where
             &mut seen_entries,
             excluded_paths,
             excluded_outputs,
+            allow_bcj2,
             should_cancel,
         )?;
     }
@@ -2425,6 +2935,9 @@ where
     let mut solid_entries = Vec::new();
     let mut solid_readers = Vec::new();
     let mut solid_batch_bytes = 0u64;
+    let mut bcj2_entries = Vec::new();
+    let mut bcj2_readers = Vec::new();
+    let mut bcj2_batch_bytes = 0u64;
 
     for entry in prepared_entries {
         ensure_not_canceled_shared(&shared_context)?;
@@ -2450,6 +2963,13 @@ where
                         &mut solid_readers,
                         &mut solid_batch_bytes,
                         &lzma2_methods,
+                    )?;
+                    flush_sevenz_solid_batch(
+                        &mut writer,
+                        &mut bcj2_entries,
+                        &mut bcj2_readers,
+                        &mut bcj2_batch_bytes,
+                        &bcj2_methods,
                     )?;
                     push_sevenz_non_solid_file(
                         &mut writer,
@@ -2504,6 +3024,50 @@ where
                         Rc::clone(&shared_context),
                     )));
                 }
+                SevenZCompressionStrategy::SolidBcj2Lzma2 => {
+                    if file.input_len >= SEVENZ_SOLID_BLOCK_MAX_BYTES {
+                        flush_sevenz_solid_batch(
+                            &mut writer,
+                            &mut bcj2_entries,
+                            &mut bcj2_readers,
+                            &mut bcj2_batch_bytes,
+                            &bcj2_methods,
+                        )?;
+                        push_sevenz_non_solid_file(
+                            &mut writer,
+                            file,
+                            &bcj2_methods,
+                            Rc::clone(&shared_context),
+                            report,
+                        )?;
+                        continue;
+                    }
+
+                    if bcj2_batch_bytes.saturating_add(file.input_len)
+                        > SEVENZ_SOLID_BLOCK_MAX_BYTES
+                        && !bcj2_entries.is_empty()
+                    {
+                        flush_sevenz_solid_batch(
+                            &mut writer,
+                            &mut bcj2_entries,
+                            &mut bcj2_readers,
+                            &mut bcj2_batch_bytes,
+                            &bcj2_methods,
+                        )?;
+                    }
+
+                    report.files_added += 1;
+                    report.input_bytes += file.input_len;
+                    bcj2_batch_bytes = bcj2_batch_bytes.saturating_add(file.input_len);
+                    bcj2_entries.push(SevenZArchiveEntry::from_path(
+                        &file.source_path,
+                        file.archive_path,
+                    ));
+                    bcj2_readers.push(SevenZSourceReader::from(SevenZProgressFileReader::new(
+                        file.source_path,
+                        Rc::clone(&shared_context),
+                    )));
+                }
             },
         }
     }
@@ -2514,6 +3078,13 @@ where
         &mut solid_readers,
         &mut solid_batch_bytes,
         &lzma2_methods,
+    )?;
+    flush_sevenz_solid_batch(
+        &mut writer,
+        &mut bcj2_entries,
+        &mut bcj2_readers,
+        &mut bcj2_batch_bytes,
+        &bcj2_methods,
     )?;
 
     writer
@@ -2543,6 +3114,33 @@ fn sevenz_lzma2_methods(options: &CompressionOptions) -> Vec<SevenZEncoderConfig
     methods
 }
 
+fn sevenz_bcj2_lzma2_methods(options: &CompressionOptions) -> Vec<SevenZEncoderConfiguration> {
+    let mut lzma2_options = if options.thread_count > 1 {
+        SevenZLzma2Options::from_level_mt(
+            options.level.sevenz_level(),
+            options.thread_count.max(1),
+            (options.level.sevenz_dictionary_size() as u64).saturating_mul(4),
+        )
+    } else {
+        SevenZLzma2Options::from_level(options.level.sevenz_level())
+    };
+    lzma2_options.set_dictionary_size(options.level.sevenz_dictionary_size());
+    vec![
+        lzma2_options.into(),
+        SevenZEncoderMethod::BCJ2_FILTER.into(),
+    ]
+}
+
+fn is_x86_executable_path(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "exe" | "dll" | "sys" | "ocx" | "pyd" | "so" | "dylib"
+    )
+}
+
 fn sevenz_copy_methods(options: &CompressionOptions) -> Vec<SevenZEncoderConfiguration> {
     let mut methods = vec![SevenZEncoderMethod::COPY.into()];
     if let Some(password) = options.password() {
@@ -2561,6 +3159,7 @@ fn collect_sevenz_entries(
     seen_entries: &mut HashSet<String>,
     excluded_paths: &[PathBuf],
     excluded_outputs: &[PathBuf],
+    allow_bcj2: bool,
     should_cancel: &mut impl FnMut() -> bool,
 ) -> Result<()> {
     ensure_not_canceled(should_cancel)?;
@@ -2593,6 +3192,7 @@ fn collect_sevenz_entries(
                 seen_entries,
                 excluded_paths,
                 excluded_outputs,
+                allow_bcj2,
                 should_cancel,
             )?;
         }
@@ -2619,6 +3219,8 @@ fn collect_sevenz_entries(
         input_len,
         strategy: if is_likely_incompressible_path(source) {
             SevenZCompressionStrategy::Copy
+        } else if allow_bcj2 && is_x86_executable_path(source) && input_len >= 16 * 1024 {
+            SevenZCompressionStrategy::SolidBcj2Lzma2
         } else {
             SevenZCompressionStrategy::SolidLzma2
         },
@@ -2744,8 +3346,8 @@ where
         excluded_paths,
         excluded_outputs,
     )?;
-    let input =
-        File::open(&source).with_context(|| format!("Failed to read {}", source.display()))?;
+    let input = native::open_file_sequential(&source)
+        .with_context(|| format!("Failed to read {}", source.display()))?;
     let input_len = input
         .metadata()
         .with_context(|| format!("Failed to inspect {}", source.display()))?
@@ -2829,6 +3431,8 @@ where
             let mut encoder = create_zstd_encoder(
                 BufWriter::with_capacity(2 * 1024 * 1024, output_file),
                 options,
+                Some(input_len),
+                input_len >= 16 * 1024 * 1024,
             )?;
             copy_stream_unallocated(&mut reader, &mut encoder)
                 .with_context(|| format!("Failed to compress {}", source.display()))?;
@@ -2838,19 +3442,32 @@ where
             buffered.flush()?;
         }
         CompressionFormat::Lz4 => {
-            let frame_info = Lz4FrameInfo::new()
-                .block_size(Lz4BlockSize::Max4MB)
-                .block_mode(Lz4BlockMode::Independent);
-            let mut encoder = lz4_flex::frame::FrameEncoder::with_frame_info(
-                frame_info,
-                BufWriter::with_capacity(2 * 1024 * 1024, output_file),
-            );
-            copy_stream_unallocated(&mut reader, &mut encoder)
-                .with_context(|| format!("Failed to compress {}", source.display()))?;
-            let mut buffered = encoder
-                .finish()
-                .with_context(|| format!("Failed to finalize {}", source.display()))?;
-            buffered.flush()?;
+            if options.thread_count > 1 && input_len >= 2 * 1024 * 1024 {
+                let mut encoder = ParallelLz4Writer::new(
+                    BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+                    options.thread_count as usize,
+                )?;
+                copy_stream_unallocated(&mut reader, &mut encoder)
+                    .with_context(|| format!("Failed to compress {}", source.display()))?;
+                let mut buffered = encoder
+                    .finish()
+                    .with_context(|| format!("Failed to finalize {}", source.display()))?;
+                buffered.flush()?;
+            } else {
+                let frame_info = Lz4FrameInfo::new()
+                    .block_size(Lz4BlockSize::Max4MB)
+                    .block_mode(Lz4BlockMode::Independent);
+                let mut encoder = lz4_flex::frame::FrameEncoder::with_frame_info(
+                    frame_info,
+                    BufWriter::with_capacity(2 * 1024 * 1024, output_file),
+                );
+                copy_stream_unallocated(&mut reader, &mut encoder)
+                    .with_context(|| format!("Failed to compress {}", source.display()))?;
+                let mut buffered = encoder
+                    .finish()
+                    .with_context(|| format!("Failed to finalize {}", source.display()))?;
+                buffered.flush()?;
+            }
         }
         _ => bail!("Unsupported single-file stream format: {}", options.format),
     }
@@ -4508,7 +5125,7 @@ fn read_parallel_zip_file_bytes_into(
     pending_progress: &mut u64,
     bytes: &mut Vec<u8>,
 ) -> Result<u32> {
-    let mut input = File::open(source_path)
+    let mut input = native::open_file_sequential(source_path)
         .with_context(|| format!("Failed to open {}", source_path.display()))?;
     let capacity = usize::try_from(expected_len)
         .context("ZIP direct worker input exceeded addressable memory")?;
@@ -4553,7 +5170,7 @@ fn read_zip_file_bytes_into<F>(
 where
     F: FnMut(u64),
 {
-    let mut input = File::open(source_path)
+    let mut input = native::open_file_sequential(source_path)
         .with_context(|| format!("Failed to open {}", source_path.display()))?;
     let capacity =
         usize::try_from(expected_len).context("ZIP direct input exceeded addressable memory")?;
@@ -4827,7 +5444,7 @@ where
                 return Ok(());
             }
 
-            let input_file = File::open(&source_path)
+            let input_file = native::open_file_sequential(&source_path)
                 .with_context(|| format!("Failed to open {}", source_path.display()))?;
             let mut tls = ParallelDeflateScratch {
                 input_file,
@@ -5741,8 +6358,8 @@ where
     let metadata = source
         .metadata()
         .with_context(|| format!("Failed to inspect {}", source.display()))?;
-    let mut input =
-        File::open(source).with_context(|| format!("Failed to open {}", source.display()))?;
+    let mut input = native::open_file_sequential(source)
+        .with_context(|| format!("Failed to open {}", source.display()))?;
 
     writer
         .start_file(&entry_name, zip_file_options(options, zip_method, 0o644))
@@ -5921,8 +6538,8 @@ where
     let metadata = source
         .metadata()
         .with_context(|| format!("Failed to inspect {}", source.display()))?;
-    let input =
-        File::open(source).with_context(|| format!("Failed to open {}", source.display()))?;
+    let input = native::open_file_sequential(source)
+        .with_context(|| format!("Failed to open {}", source.display()))?;
 
     let mut header = TarHeader::new_gnu();
     header.set_metadata_in_mode(&metadata, TarHeaderMode::Complete);
@@ -5942,6 +6559,7 @@ fn extract_stream_to_destination<R, F>(
     progress: &mut F,
     should_cancel: &mut impl FnMut() -> bool,
     scan_files: bool,
+    expected_size: Option<u64>,
 ) -> Result<()>
 where
     R: Read + ?Sized,
@@ -5957,7 +6575,15 @@ where
     let result = (|| -> Result<()> {
         let output = File::create(&write_target)
             .with_context(|| format!("Failed to create {}", write_target.display()))?;
-        let mut buffered_output = BufWriter::with_capacity(256 * 1024, output);
+        if let Some(sz) = expected_size
+            && sz >= 64 * 1024
+        {
+            let _ = output.set_len(sz);
+        }
+        let buf_cap = expected_size
+            .map(|s| (s as usize).clamp(64 * 1024, 2 * 1024 * 1024))
+            .unwrap_or(1024 * 1024);
+        let mut buffered_output = BufWriter::with_capacity(buf_cap, output);
         copy_with_progress(reader, &mut buffered_output, progress, should_cancel)
             .with_context(|| format!("Failed to extract {}", destination.display()))?;
         buffered_output
@@ -6237,7 +6863,7 @@ where
     F: FnMut(u64),
 {
     thread_local! {
-        static IO_COPY_BUF: RefCell<Vec<u8>> = RefCell::new(vec![0u8; native::ARCHIVE_IO_BUF_BYTES]);
+        static IO_COPY_BUF: RefCell<Vec<u8>> = RefCell::new(vec![0u8; 1024 * 1024]);
     }
     IO_COPY_BUF.with(|cell| {
         let mut buffer = cell.borrow_mut();

@@ -63,11 +63,11 @@ FastZIP is an archive extraction/compression tool with a Tauri v2 GUI (React + T
 
 ### Archive pipeline (`src/archive/`)
 
-- **`mod.rs`** — Core types, zero-copy `mmap` + `libdeflater` SIMD parallel ZIP extract/compress pipelines, 7z multi-block extraction, and exclusions.
+- **`mod.rs`** — Core types, zero-copy `mmap` + `libdeflater` SIMD parallel ZIP pipelines with per-thread `ZipArchive` cache + decoupled small-file I/O pool (`>=128` entries), NTFS `set_len` pre-allocation, pipelined `extract_tar`, `sevenz-turbo` (ASM LZMA2 + adaptive decode + auto BCJ2 for non-encrypted executables), ZSTD LDM + pledged size, and exclusions.
 - **`diff.rs`** — In-memory archive-to-archive structural diff (`ArchiveDiffReport`, cross-format & signed byte deltas).
-- **`parallel_stream.rs`** — `ParallelGzipWriter` (`pigz`-style single-member RFC 1952 GZIP) and `ParallelBzip2Writer` (`pbzip2`-style multi-stream BZip2).
+- **`parallel_stream.rs`** — `ParallelGzipWriter` (`pigz`-style single-member RFC 1952 GZIP), `ParallelBzip2Writer` (`pbzip2`-style multi-stream BZip2), `open_parallel_bzip2_reader` (`mibz2` SIMD decode), and bidirectional `ParallelLz4Writer` / `ParallelLz4Reader` (4 MiB independent blocks + xxHash32).
 - **`split_reader.rs`** — Zero-copy `SplitVolumeReader` (`Read + Seek`) over `*.001..NNN` split volumes.
-- **`native.rs`** — `NativeBackend` struct, buffered `ArchiveInputReader`, `MultiGzDecoder` / `MultiBzDecoder` stream reading.
+- **`native.rs`** — `NativeBackend` struct, `FILE_FLAG_SEQUENTIAL_SCAN` `open_file_sequential`, `open_parallel_xz_reader_for_path` (`lzma-turbo` `XzParallelReader`), buffered `ArchiveInputReader`, and parallel stream routing across all formats.
 - **`rar.rs`** — `RarBackend`. RAR support via external `unrar.exe`/`rar.exe`. Discovery checks `FASTZIP_RAR_TOOL` env var, PATH, and WinRAR install paths.
 - **`service.rs`** — `ArchiveService` facade. Routes by `ArchiveFormat` (RAR → RarBackend, everything else → NativeBackend).
 
@@ -81,7 +81,7 @@ Language/theme persisted to `%LOCALAPPDATA%\FastZIP\settings.ini`. Windows autos
 
 ### Tooling (`tools/`)
 
-PowerShell scripts for install/uninstall, shell context menu registration, installer building (Inno Setup via `build-installer.ps1`), and performance comparison. The installer definition is in `installer/FastZIP.iss`.
+PowerShell scripts for install/uninstall, shell context menu registration, installer building (Inno Setup via `build-installer.ps1`), PGO release compilation (`build-pgo.ps1`), and performance comparison. The installer definition is in `installer/FastZIP.iss`.
 
 ## RAR adapter
 
@@ -89,7 +89,7 @@ RAR is isolated from the native Rust pipeline. The backend shells out to `unrar.
 
 ## Dependencies
 
-- **Compression & Perf**: `zip` (aes-crypto, bzip2, deflate, zstd, xz, lzma, deflate64), `flate2` (zlib-rs), `libdeflater`, `bzip2`, `xz2` (mt), `tar`, `sevenz-rust2` (7z r/w), `memmap2`, `rayon`, `blake3` (`rayon`), `crc32fast`, `sha2`
+- **Compression & Perf**: `zip` (aes-crypto, bzip2, deflate, zstd, xz, lzma, deflate64), `flate2` (zlib-rs), `libdeflater`, `bzip2`, `mibz2`, `xz2` (mt), `tar`, `sevenz-turbo` + `lzma-turbo` (7z ASM r/w, parallel XZ decode, BCJ2), `lz4_flex` + `twox-hash`, `memmap2`, `rayon`, `blake3` (`rayon`), `crc32fast`, `sha2`
 - **GUI**: Tauri v2, `tauri-plugin-dialog`, `tauri-plugin-shell`
 - **CLI**: `clap` 4.5 with derive
 - **Frontend**: React 18, Zustand 5, Tailwind CSS 3, Vite 6

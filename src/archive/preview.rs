@@ -6,7 +6,7 @@ use bzip2::read::MultiBzDecoder;
 use flate2::read::MultiGzDecoder;
 use lz4_flex::frame::FrameDecoder as Lz4FrameDecoder;
 use serde::{Deserialize, Serialize};
-use sevenz_rust2::ArchiveReader as SevenZReader;
+use sevenz_turbo::ArchiveReader as SevenZReader;
 use tar::Archive as TarArchive;
 use xz2::read::XzDecoder;
 use zip::ZipArchive;

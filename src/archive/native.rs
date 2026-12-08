@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
-use bzip2::read::MultiBzDecoder;
 use flate2::read::MultiGzDecoder;
-use lz4_flex::frame::FrameDecoder as Lz4FrameDecoder;
-use xz2::read::XzDecoder;
 use zstd::stream::Decoder as ZstdDecoder;
 
+use super::parallel_stream::{
+    ParallelLz4Reader, open_parallel_bzip2_reader, parallel_decode_threads,
+};
 use super::split_reader::SplitVolumeReader;
 use super::{
     ArchiveEntry, ArchiveFormat, BackendKind, BackendStatus, CompressionOptions, CompressionReport,
@@ -107,10 +107,10 @@ impl NativeBackend {
             ArchiveFormat::TarGz => {
                 list_tar(MultiGzDecoder::new(open_archive_input_reader(path)?.0))
             }
-            ArchiveFormat::TarBz2 => {
-                list_tar(MultiBzDecoder::new(open_archive_input_reader(path)?.0))
-            }
-            ArchiveFormat::TarXz => list_tar(XzDecoder::new(open_archive_input_reader(path)?.0)),
+            ArchiveFormat::TarBz2 => list_tar(open_parallel_bzip2_reader(
+                open_archive_input_reader(path)?.0,
+            )),
+            ArchiveFormat::TarXz => list_tar(open_parallel_xz_reader_for_path(path)?.0),
             ArchiveFormat::Gz => {
                 let logical_path = logical_archive_input_path(path)?;
                 list_single_file(&logical_path, ".gz")
@@ -134,9 +134,10 @@ impl NativeBackend {
             ArchiveFormat::TarZst => {
                 list_tar(ZstdDecoder::new(open_archive_input_reader(path)?.0)?)
             }
-            ArchiveFormat::TarLz4 => {
-                list_tar(Lz4FrameDecoder::new(open_archive_input_reader(path)?.0))
-            }
+            ArchiveFormat::TarLz4 => list_tar(ParallelLz4Reader::new(
+                open_archive_input_reader(path)?.0,
+                parallel_decode_threads(),
+            )),
             ArchiveFormat::Rar => bail!("RAR archives are handled by the RAR adapter"),
             ArchiveFormat::Wim => {
                 let resolved = resolve_archive_input(path)?;
@@ -184,14 +185,14 @@ impl NativeBackend {
                 should_cancel,
             ),
             ArchiveFormat::TarBz2 => extract_tar(
-                MultiBzDecoder::new(open_archive_input_reader(path)?.0),
+                open_parallel_bzip2_reader(open_archive_input_reader(path)?.0),
                 options,
                 plan,
                 progress,
                 should_cancel,
             ),
             ArchiveFormat::TarXz => extract_tar(
-                XzDecoder::new(open_archive_input_reader(path)?.0),
+                open_parallel_xz_reader_for_path(path)?.0,
                 options,
                 plan,
                 progress,
@@ -212,7 +213,7 @@ impl NativeBackend {
             ArchiveFormat::Bz2 => {
                 let (reader, logical_path) = open_archive_input_reader(path)?;
                 extract_single_file(
-                    MultiBzDecoder::new(reader),
+                    open_parallel_bzip2_reader(reader),
                     &logical_path,
                     ".bz2",
                     options,
@@ -222,9 +223,9 @@ impl NativeBackend {
                 )
             }
             ArchiveFormat::Xz => {
-                let (reader, logical_path) = open_archive_input_reader(path)?;
+                let (reader, logical_path) = open_parallel_xz_reader_for_path(path)?;
                 extract_single_file(
-                    XzDecoder::new(reader),
+                    reader,
                     &logical_path,
                     ".xz",
                     options,
@@ -248,7 +249,7 @@ impl NativeBackend {
             ArchiveFormat::Lz4 => {
                 let (reader, logical_path) = open_archive_input_reader(path)?;
                 extract_single_file(
-                    Lz4FrameDecoder::new(reader),
+                    ParallelLz4Reader::new(reader, parallel_decode_threads()),
                     &logical_path,
                     ".lz4",
                     options,
@@ -265,7 +266,10 @@ impl NativeBackend {
                 should_cancel,
             ),
             ArchiveFormat::TarLz4 => extract_tar(
-                Lz4FrameDecoder::new(open_archive_input_reader(path)?.0),
+                ParallelLz4Reader::new(
+                    open_archive_input_reader(path)?.0,
+                    parallel_decode_threads(),
+                ),
                 options,
                 plan,
                 progress,
@@ -346,14 +350,50 @@ impl NativeBackend {
     }
 }
 
+pub(crate) fn open_file_sequential(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN)
+            .open(path)
+    }
+    #[cfg(not(windows))]
+    {
+        File::open(path)
+    }
+}
+
 pub(crate) fn open_archive(path: &Path) -> Result<File> {
-    File::open(path).with_context(|| format!("Failed to open {}", path.display()))
+    open_file_sequential(path).with_context(|| format!("Failed to open {}", path.display()))
 }
 
 pub(crate) fn open_archive_buffered(path: &Path) -> Result<BufReader<File>> {
     Ok(BufReader::with_capacity(
         ARCHIVE_IO_BUF_BYTES,
         open_archive(path)?,
+    ))
+}
+
+pub(crate) fn open_parallel_xz_reader_for_path(path: &Path) -> Result<(Box<dyn Read>, PathBuf)> {
+    let (reader, logical_path) = open_archive_input_reader(path)?;
+    let threads = parallel_decode_threads();
+    if threads > 1 {
+        let opts = lzma_turbo::xz::XzOptions::default().with_threads(threads);
+        if let Ok(par) = lzma_turbo::xz::XzParallelReader::with_options(reader, opts) {
+            return Ok((Box::new(par), logical_path));
+        }
+        let (fallback_reader, fallback_logical) = open_archive_input_reader(path)?;
+        return Ok((
+            Box::new(lzma_turbo::xz::XzReader::new(fallback_reader)),
+            fallback_logical,
+        ));
+    }
+    Ok((
+        Box::new(lzma_turbo::xz::XzReader::new(reader)),
+        logical_path,
     ))
 }
 
@@ -1469,5 +1509,410 @@ mod tests {
             fs::read(out_dir.join("文档").join("测试.txt")).unwrap(),
             b"gbk payload"
         );
+    }
+
+    #[test]
+    fn parallel_xz_decodes_multi_block_stream() {
+        use std::io::Read;
+        use xz2::stream::{Check, MtStreamBuilder};
+        use xz2::write::XzEncoder;
+
+        let dir = tempdir().unwrap();
+        let xz_path = dir.path().join("multi-block.xz");
+        let payload: Vec<u8> = (0..(1024 * 1024 + 333))
+            .map(|i| b"fastzip-parallel-xz-multi-block-stream\n"[i % 39])
+            .collect();
+
+        {
+            let file = File::create(&xz_path).unwrap();
+            let mut builder = MtStreamBuilder::new();
+            builder
+                .threads(2)
+                .block_size(256 * 1024)
+                .preset(3)
+                .check(Check::Crc64);
+            let stream = builder.encoder().unwrap();
+            let mut encoder = XzEncoder::new_stream(file, stream);
+            encoder.write_all(&payload).unwrap();
+            encoder.finish().unwrap();
+        }
+
+        let (mut par_reader, _) = open_parallel_xz_reader_for_path(&xz_path).unwrap();
+        let mut decoded = Vec::new();
+        par_reader.read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, payload);
+
+        let backend = NativeBackend;
+        let out_dir = dir.path().join("out");
+        let report = backend
+            .extract_archive_with_progress_and_cancel(
+                &xz_path,
+                ArchiveFormat::Xz,
+                &ExtractOptions {
+                    output_dir: out_dir.clone(),
+                    overwrite_mode: OverwriteMode::Overwrite,
+                    keep_paths: true,
+                    password: None,
+                    filename_encoding: FilenameEncoding::Auto,
+                    scan_files: false,
+                },
+                &ExtractPathPlan::default(),
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+        assert_eq!(report.files_written, 1);
+        assert_eq!(fs::read(out_dir.join("multi-block")).unwrap(), payload);
+    }
+
+    #[test]
+    fn compresses_7z_with_bcj2_for_executables_and_extracts_cleanly() {
+        let dir = tempdir().unwrap();
+        let src_dir = dir.path().join("pkg");
+        fs::create_dir_all(&src_dir).unwrap();
+
+        // Build pseudo-x86 machine code containing 0xE8/0xE9 relative call/jmp offsets
+        let mut state: u64 = 0x1234_5678_9abc_def1;
+        let mut exe_data: Vec<u8> = (0..(128 * 1024))
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 24) as u8
+            })
+            .collect();
+        let mut idx = 0;
+        while idx + 5 <= exe_data.len() {
+            exe_data[idx] = if idx % 3 == 0 { 0xE9 } else { 0xE8 };
+            exe_data[idx + 1..idx + 5].copy_from_slice(&((idx as u32 * 3) % 0x4000).to_le_bytes());
+            idx += 11;
+        }
+        let text_data = b"fastzip-7z-bcj2-companion-text\n".repeat(400);
+        fs::write(src_dir.join("tool.exe"), &exe_data).unwrap();
+        fs::write(src_dir.join("notes.txt"), &text_data).unwrap();
+
+        let backend = NativeBackend;
+        let archive_path = dir.path().join("bcj2.7z");
+        let comp_report = backend
+            .compress_with_options_and_exclusions_and_progress_and_cancel(
+                &[src_dir.clone()],
+                &[],
+                &archive_path,
+                crate::archive::CompressionOptions {
+                    format: CompressionFormat::SevenZip,
+                    level: CompressionLevel::Normal,
+                    zip_method: ZipCompressionMethod::Deflate,
+                    thread_count: 4,
+                    password: None,
+                    encrypt_file_names: false,
+                    split_volume_size: None,
+                    sfx: false,
+                },
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+        assert_eq!(comp_report.files_added, 2);
+
+        let out_dir = dir.path().join("extracted");
+        let ext_report = backend
+            .extract_archive_with_progress_and_cancel(
+                &archive_path,
+                ArchiveFormat::SevenZip,
+                &ExtractOptions {
+                    output_dir: out_dir.clone(),
+                    overwrite_mode: OverwriteMode::Overwrite,
+                    keep_paths: true,
+                    password: None,
+                    filename_encoding: FilenameEncoding::Auto,
+                    scan_files: false,
+                },
+                &ExtractPathPlan::default(),
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+        assert_eq!(ext_report.files_written, 2);
+        assert_eq!(
+            fs::read(out_dir.join("pkg").join("tool.exe")).unwrap(),
+            exe_data
+        );
+        assert_eq!(
+            fs::read(out_dir.join("pkg").join("notes.txt")).unwrap(),
+            text_data
+        );
+
+        // Verify encrypted 7Z safely disables BCJ2 (AES + LZMA2 only)
+        let enc_archive_path = dir.path().join("encrypted.7z");
+        backend
+            .compress_with_options_and_exclusions_and_progress_and_cancel(
+                &[src_dir],
+                &[],
+                &enc_archive_path,
+                crate::archive::CompressionOptions {
+                    format: CompressionFormat::SevenZip,
+                    level: CompressionLevel::Fast,
+                    zip_method: ZipCompressionMethod::Deflate,
+                    thread_count: 2,
+                    password: Some("secret123".to_string()),
+                    encrypt_file_names: true,
+                    split_volume_size: None,
+                    sfx: false,
+                },
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+        let enc_out_dir = dir.path().join("enc-extracted");
+        backend
+            .extract_archive_with_progress_and_cancel(
+                &enc_archive_path,
+                ArchiveFormat::SevenZip,
+                &ExtractOptions {
+                    output_dir: enc_out_dir.clone(),
+                    overwrite_mode: OverwriteMode::Overwrite,
+                    keep_paths: true,
+                    password: Some("secret123".to_string()),
+                    filename_encoding: FilenameEncoding::Auto,
+                    scan_files: false,
+                },
+                &ExtractPathPlan::default(),
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+        assert_eq!(
+            fs::read(enc_out_dir.join("pkg").join("tool.exe")).unwrap(),
+            exe_data
+        );
+    }
+
+    #[test]
+    fn extract_tar_pipelined_handles_many_files_and_duplicate_overwrites() {
+        let dir = tempdir().unwrap();
+        let src_dir = dir.path().join("many");
+        fs::create_dir_all(&src_dir).unwrap();
+        for i in 0..160usize {
+            let body = format!("pipelined-tar-entry-{i:04}-payload\n").repeat(64);
+            fs::write(src_dir.join(format!("item_{i:03}.txt")), body).unwrap();
+        }
+
+        let backend = NativeBackend;
+        for (ext, fmt, comp_fmt) in [
+            ("tar.lz4", ArchiveFormat::TarLz4, CompressionFormat::TarLz4),
+            ("tar.bz2", ArchiveFormat::TarBz2, CompressionFormat::TarBz2),
+        ] {
+            let arc_path = dir.path().join(format!("many.{ext}"));
+            backend
+                .compress_with_options_and_exclusions_and_progress_and_cancel(
+                    &[src_dir.clone()],
+                    &[],
+                    &arc_path,
+                    crate::archive::CompressionOptions {
+                        format: comp_fmt,
+                        level: CompressionLevel::Normal,
+                        zip_method: ZipCompressionMethod::Deflate,
+                        thread_count: 4,
+                        password: None,
+                        encrypt_file_names: false,
+                        split_volume_size: None,
+                        sfx: false,
+                    },
+                    &mut |_| {},
+                    &mut || false,
+                )
+                .unwrap();
+
+            let out_dir = dir.path().join(format!("out-{ext}"));
+            let report = backend
+                .extract_archive_with_progress_and_cancel(
+                    &arc_path,
+                    fmt,
+                    &ExtractOptions {
+                        output_dir: out_dir.clone(),
+                        overwrite_mode: OverwriteMode::Overwrite,
+                        keep_paths: true,
+                        password: None,
+                        filename_encoding: FilenameEncoding::Auto,
+                        scan_files: false,
+                    },
+                    &ExtractPathPlan::default(),
+                    &mut |_| {},
+                    &mut || false,
+                )
+                .unwrap();
+            assert_eq!(report.files_written, 160);
+            for i in [0usize, 79, 159] {
+                let expected = format!("pipelined-tar-entry-{i:04}-payload\n").repeat(64);
+                assert_eq!(
+                    fs::read_to_string(out_dir.join("many").join(format!("item_{i:03}.txt")))
+                        .unwrap(),
+                    expected
+                );
+            }
+        }
+
+        // Duplicate entry path inside same TAR must preserve deterministic last-writer-wins
+        let dup_tar = dir.path().join("dup.tar");
+        {
+            let file = File::create(&dup_tar).unwrap();
+            let mut builder = Builder::new(file);
+            for data in [
+                &b"first-version-payload"[..],
+                &b"second-version-payload"[..],
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, "dup.txt", data).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+
+        let dup_out = dir.path().join("dup-out");
+        backend
+            .extract_archive_with_progress_and_cancel(
+                &dup_tar,
+                ArchiveFormat::Tar,
+                &ExtractOptions {
+                    output_dir: dup_out.clone(),
+                    overwrite_mode: OverwriteMode::Overwrite,
+                    keep_paths: true,
+                    password: None,
+                    filename_encoding: FilenameEncoding::Auto,
+                    scan_files: false,
+                },
+                &ExtractPathPlan::default(),
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+        assert_eq!(
+            fs::read(dup_out.join("dup.txt")).unwrap(),
+            b"second-version-payload"
+        );
+    }
+
+    #[test]
+    fn extract_and_test_many_small_files_zip_and_encrypted_zip() {
+        let dir = tempdir().unwrap();
+        let src_dir = dir.path().join("zip_many");
+        fs::create_dir_all(&src_dir).unwrap();
+        for i in 0..160usize {
+            let body = format!("small-zip-pool-file-{i:04}-line\n").repeat(80);
+            fs::write(src_dir.join(format!("f_{i:03}.txt")), body).unwrap();
+        }
+
+        let backend = NativeBackend;
+        let zip_path = dir.path().join("many.zip");
+        backend
+            .compress_with_options_and_exclusions_and_progress_and_cancel(
+                &[src_dir],
+                &[],
+                &zip_path,
+                crate::archive::CompressionOptions {
+                    format: CompressionFormat::Zip,
+                    level: CompressionLevel::Normal,
+                    zip_method: ZipCompressionMethod::Deflate,
+                    thread_count: 4,
+                    password: None,
+                    encrypt_file_names: false,
+                    split_volume_size: None,
+                    sfx: false,
+                },
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+
+        let out_dir = dir.path().join("zip_many_out");
+        let ext_report = backend
+            .extract_archive_with_progress_and_cancel(
+                &zip_path,
+                ArchiveFormat::Zip,
+                &ExtractOptions {
+                    output_dir: out_dir.clone(),
+                    overwrite_mode: OverwriteMode::Overwrite,
+                    keep_paths: true,
+                    password: None,
+                    filename_encoding: FilenameEncoding::Auto,
+                    scan_files: false,
+                },
+                &ExtractPathPlan::default(),
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+        assert_eq!(ext_report.files_written, 160);
+        for i in [0usize, 127, 159] {
+            let expected = format!("small-zip-pool-file-{i:04}-line\n").repeat(80);
+            assert_eq!(
+                fs::read_to_string(out_dir.join("zip_many").join(format!("f_{i:03}.txt"))).unwrap(),
+                expected
+            );
+        }
+        let test_rep = crate::archive::test::test_archive(&zip_path, None).unwrap();
+        assert_eq!(test_rep.entries_tested, 160);
+        assert_eq!(test_rep.entries_failed, 0);
+
+        // Encrypted multi-file ZIP (exercises cached per-thread ZipArchive fallback)
+        let enc_src = dir.path().join("enc_many");
+        fs::create_dir_all(&enc_src).unwrap();
+        for i in 0..20usize {
+            let body = format!("encrypted-zip-entry-{i:02}\n").repeat(600);
+            fs::write(enc_src.join(format!("sec_{i:02}.txt")), body).unwrap();
+        }
+        let enc_zip = dir.path().join("enc_many.zip");
+        backend
+            .compress_with_options_and_exclusions_and_progress_and_cancel(
+                &[enc_src],
+                &[],
+                &enc_zip,
+                crate::archive::CompressionOptions {
+                    format: CompressionFormat::Zip,
+                    level: CompressionLevel::Fast,
+                    zip_method: ZipCompressionMethod::Deflate,
+                    thread_count: 4,
+                    password: Some("pw-test".to_string()),
+                    encrypt_file_names: false,
+                    split_volume_size: None,
+                    sfx: false,
+                },
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+
+        let enc_out = dir.path().join("enc_out");
+        let enc_ext = backend
+            .extract_archive_with_progress_and_cancel(
+                &enc_zip,
+                ArchiveFormat::Zip,
+                &ExtractOptions {
+                    output_dir: enc_out.clone(),
+                    overwrite_mode: OverwriteMode::Overwrite,
+                    keep_paths: true,
+                    password: Some("pw-test".to_string()),
+                    filename_encoding: FilenameEncoding::Auto,
+                    scan_files: false,
+                },
+                &ExtractPathPlan::default(),
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+        assert_eq!(enc_ext.files_written, 20);
+        for i in [0usize, 10, 19] {
+            let expected = format!("encrypted-zip-entry-{i:02}\n").repeat(600);
+            assert_eq!(
+                fs::read_to_string(enc_out.join("enc_many").join(format!("sec_{i:02}.txt")))
+                    .unwrap(),
+                expected
+            );
+        }
+        let enc_test = crate::archive::test::test_archive(&enc_zip, Some("pw-test")).unwrap();
+        assert_eq!(enc_test.entries_tested, 20);
+        assert_eq!(enc_test.entries_failed, 0);
     }
 }

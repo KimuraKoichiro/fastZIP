@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{self, Write};
+use std::hash::Hasher;
+use std::io::{self, Cursor, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
@@ -8,12 +9,46 @@ use bzip2::Compression as BzCompression;
 use bzip2::write::BzEncoder;
 use crc32fast::Hasher as Crc32Hasher;
 use flate2::{Compress, Compression, FlushCompress, Status as FlateStatus};
+use lz4_flex::block::{compress_into, decompress_into, get_maximum_output_size};
+use lz4_flex::frame::FrameDecoder as Lz4FrameDecoder;
 use rayon::prelude::*;
+use twox_hash::XxHash32;
 
 const GZIP_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 const GZIP_DICT_BYTES: usize = 32 * 1024;
 const GZIP_SCRATCH_BYTES: usize = 256 * 1024;
 const BZIP2_BLOCK_BYTES: usize = 900 * 1024;
+
+const LZ4_FRAME_MAGIC: u32 = 0x184D_2204;
+const LZ4_BLOCK_BYTES: usize = 4 * 1024 * 1024;
+const LZ4_FLG_VERSION_MASK: u8 = 0b1100_0000;
+const LZ4_FLG_VERSION_BITS: u8 = 0b0100_0000;
+const LZ4_FLG_RESERVED_MASK: u8 = 0b0000_0010;
+const LZ4_FLG_INDEP_BLOCKS: u8 = 0b0010_0000;
+const LZ4_FLG_BLOCK_CHECKSUM: u8 = 0b0001_0000;
+const LZ4_FLG_CONTENT_SIZE: u8 = 0b0000_1000;
+const LZ4_FLG_CONTENT_CHECKSUM: u8 = 0b0000_0100;
+const LZ4_FLG_DICT_ID: u8 = 0b0000_0001;
+const LZ4_FLG_INDEP_AND_CONTENT_CHECKSUM: u8 =
+    LZ4_FLG_VERSION_BITS | LZ4_FLG_INDEP_BLOCKS | LZ4_FLG_CONTENT_CHECKSUM;
+const LZ4_BD_MAX_4MB: u8 = 0x70;
+const LZ4_UNCOMPRESSED_BIT: u32 = 0x8000_0000;
+
+pub(crate) fn parallel_decode_threads() -> usize {
+    thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 16)
+}
+
+pub(crate) fn open_parallel_bzip2_reader<R: Read + Send + 'static>(reader: R) -> Box<dyn Read> {
+    let threads = parallel_decode_threads();
+    if threads > 1 {
+        Box::new(mibz2::BzReader::parallel(reader, threads))
+    } else {
+        Box::new(mibz2::BzReader::new(reader))
+    }
+}
 
 struct GzipChunkJob {
     index: usize,
@@ -400,7 +435,7 @@ fn deflate_gzip_chunk(
     let mut crc = Crc32Hasher::new();
     crc.update(&job.data);
 
-    let mut compressed = Vec::with_capacity(raw_len / 2 + 128);
+    let mut compressed = Vec::with_capacity(raw_len / 2 + 256);
     let mut offset = 0usize;
     let final_flush = if job.is_last {
         FlushCompress::Finish
@@ -550,6 +585,963 @@ impl<W: Write> Write for ParallelBzip2Writer<W> {
     }
 }
 
+struct Lz4WriteJob {
+    index: usize,
+    data: Vec<u8>,
+}
+
+struct Lz4WriteResult {
+    index: usize,
+    compressed: Vec<u8>,
+    block_size_header: u32,
+    recycled_data: Vec<u8>,
+}
+
+struct SharedLz4WriteQueue {
+    jobs: VecDeque<Lz4WriteJob>,
+    closed: bool,
+}
+
+/// Multi-threaded standard LZ4 Frame writer (`Max4MB` independent blocks + content checksum).
+///
+/// Each 4 MiB chunk is compressed independently across worker threads while the ordered
+/// output writer preserves frame sequence, fallback-stores incompressible chunks verbatim,
+/// and computes the frame content xxHash32 checksum.
+pub(crate) struct ParallelLz4Writer<W: Write> {
+    inner: Option<W>,
+    worker_count: usize,
+    max_inflight: usize,
+    inflight_count: usize,
+    next_submit_index: usize,
+    next_write_index: usize,
+    pending_outputs: BTreeMap<usize, Lz4WriteResult>,
+    active_buf: Vec<u8>,
+    content_hasher: XxHash32,
+    header_written: bool,
+    finished: bool,
+    first_error: Option<io::Error>,
+
+    queue: Arc<(Mutex<SharedLz4WriteQueue>, Condvar)>,
+    cancel: Arc<AtomicBool>,
+    result_rx: mpsc::Receiver<io::Result<Lz4WriteResult>>,
+    recycled_buffers: Vec<Vec<u8>>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl<W: Write> ParallelLz4Writer<W> {
+    pub(crate) fn new(writer: W, threads: usize) -> io::Result<Self> {
+        let worker_count = threads.clamp(1, 32);
+        let max_inflight = worker_count.saturating_mul(2).max(2);
+
+        let queue = Arc::new((
+            Mutex::new(SharedLz4WriteQueue {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (result_tx, result_rx) = mpsc::channel();
+        let mut workers = Vec::with_capacity(worker_count);
+
+        for _ in 0..worker_count {
+            let queue = Arc::clone(&queue);
+            let cancel = Arc::clone(&cancel);
+            let result_tx = result_tx.clone();
+            workers.push(thread::spawn(move || {
+                lz4_write_worker_loop(queue, cancel, result_tx);
+            }));
+        }
+
+        let mut writer_obj = Self {
+            inner: Some(writer),
+            worker_count,
+            max_inflight,
+            inflight_count: 0,
+            next_submit_index: 0,
+            next_write_index: 0,
+            pending_outputs: BTreeMap::new(),
+            active_buf: Vec::with_capacity(LZ4_BLOCK_BYTES),
+            content_hasher: XxHash32::with_seed(0),
+            header_written: false,
+            finished: false,
+            first_error: None,
+            queue,
+            cancel,
+            result_rx,
+            recycled_buffers: Vec::new(),
+            workers,
+        };
+        writer_obj.write_header()?;
+        Ok(writer_obj)
+    }
+
+    fn write_header(&mut self) -> io::Result<()> {
+        if !self.header_written {
+            let desc = [LZ4_FLG_INDEP_AND_CONTENT_CHECKSUM, LZ4_BD_MAX_4MB];
+            let hc = ((XxHash32::oneshot(0, &desc) >> 8) & 0xff) as u8;
+            let mut header = [0u8; 7];
+            header[..4].copy_from_slice(&LZ4_FRAME_MAGIC.to_le_bytes());
+            header[4] = desc[0];
+            header[5] = desc[1];
+            header[6] = hc;
+            self.inner_mut()?.write_all(&header)?;
+            self.header_written = true;
+        }
+        Ok(())
+    }
+
+    fn inner_mut(&mut self) -> io::Result<&mut W> {
+        self.inner
+            .as_mut()
+            .ok_or_else(|| io::Error::other("ParallelLz4Writer already consumed"))
+    }
+
+    fn take_chunk_buffer(&mut self) -> Vec<u8> {
+        if let Some(mut buf) = self.recycled_buffers.pop() {
+            buf.clear();
+            buf
+        } else {
+            Vec::with_capacity(LZ4_BLOCK_BYTES)
+        }
+    }
+
+    fn drain_ready_results(&mut self) -> io::Result<()> {
+        while let Ok(res) = self.result_rx.try_recv() {
+            self.handle_worker_result(res)?;
+        }
+        self.flush_ordered_outputs()
+    }
+
+    fn wait_for_one_result(&mut self) -> io::Result<()> {
+        let res = self
+            .result_rx
+            .recv()
+            .map_err(|_| io::Error::other("Parallel LZ4 worker channel closed unexpectedly"))?;
+        self.handle_worker_result(res)?;
+        while let Ok(res) = self.result_rx.try_recv() {
+            self.handle_worker_result(res)?;
+        }
+        self.flush_ordered_outputs()
+    }
+
+    fn handle_worker_result(&mut self, res: io::Result<Lz4WriteResult>) -> io::Result<()> {
+        self.inflight_count = self.inflight_count.saturating_sub(1);
+        match res {
+            Ok(chunk) => {
+                self.pending_outputs.insert(chunk.index, chunk);
+                Ok(())
+            }
+            Err(err) => {
+                self.cancel.store(true, Ordering::Relaxed);
+                if self.first_error.is_none() {
+                    self.first_error = Some(io::Error::new(err.kind(), err.to_string()));
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn flush_ordered_outputs(&mut self) -> io::Result<()> {
+        while let Some(mut chunk) = self.pending_outputs.remove(&self.next_write_index) {
+            let writer = self.inner_mut()?;
+            writer.write_all(&chunk.block_size_header.to_le_bytes())?;
+            if (chunk.block_size_header & LZ4_UNCOMPRESSED_BIT) != 0 {
+                writer.write_all(&chunk.recycled_data)?;
+            } else {
+                writer.write_all(&chunk.compressed)?;
+            }
+            if self.recycled_buffers.len() < self.worker_count.saturating_mul(2) {
+                chunk.recycled_data.clear();
+                self.recycled_buffers.push(chunk.recycled_data);
+            }
+            self.next_write_index += 1;
+        }
+        Ok(())
+    }
+
+    fn submit_chunk(&mut self, data: Vec<u8>) -> io::Result<()> {
+        if let Some(err) = self.first_error.take() {
+            return Err(err);
+        }
+        if data.is_empty() {
+            return Ok(());
+        }
+
+        self.drain_ready_results()?;
+        while self.inflight_count >= self.max_inflight {
+            self.wait_for_one_result()?;
+        }
+
+        self.content_hasher.write(&data);
+
+        let index = self.next_submit_index;
+        self.next_submit_index += 1;
+        self.inflight_count += 1;
+
+        let (lock, cvar) = &*self.queue;
+        {
+            let mut guard = lock
+                .lock()
+                .map_err(|_| io::Error::other("Parallel LZ4 queue lock poisoned"))?;
+            guard.jobs.push_back(Lz4WriteJob { index, data });
+        }
+        cvar.notify_one();
+        Ok(())
+    }
+
+    fn shutdown_workers(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        let (lock, cvar) = &*self.queue;
+        if let Ok(mut guard) = lock.lock() {
+            guard.closed = true;
+            cvar.notify_all();
+        }
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> io::Result<W> {
+        self.finished = true;
+
+        if let Some(err) = self.first_error.take() {
+            self.shutdown_workers();
+            return Err(err);
+        }
+
+        let res = (|| -> io::Result<()> {
+            self.write_header()?;
+            let tail_buf = std::mem::take(&mut self.active_buf);
+            if !tail_buf.is_empty() {
+                self.submit_chunk(tail_buf)?;
+            }
+
+            {
+                let (lock, cvar) = &*self.queue;
+                let mut guard = lock
+                    .lock()
+                    .map_err(|_| io::Error::other("Parallel LZ4 queue lock poisoned"))?;
+                guard.closed = true;
+                cvar.notify_all();
+            }
+
+            while self.inflight_count > 0 {
+                self.wait_for_one_result()?;
+            }
+            self.flush_ordered_outputs()?;
+
+            if let Some(err) = self.first_error.take() {
+                return Err(err);
+            }
+
+            let content_crc = self.content_hasher.finish_32();
+            let mut trailer = [0u8; 8];
+            // 0u32 endmark followed by content checksum
+            trailer[4..8].copy_from_slice(&content_crc.to_le_bytes());
+            let writer = self.inner_mut()?;
+            writer.write_all(&trailer)?;
+            writer.flush()?;
+            Ok(())
+        })();
+
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+
+        res?;
+        self.inner
+            .take()
+            .ok_or_else(|| io::Error::other("Missing inner writer after LZ4 finish"))
+    }
+}
+
+impl<W: Write> Drop for ParallelLz4Writer<W> {
+    fn drop(&mut self) {
+        if !self.finished && !self.workers.is_empty() {
+            self.shutdown_workers();
+        }
+    }
+}
+
+impl<W: Write> Write for ParallelLz4Writer<W> {
+    fn write(&mut self, mut buf: &[u8]) -> io::Result<usize> {
+        let written = buf.len();
+        while !buf.is_empty() {
+            let space = LZ4_BLOCK_BYTES - self.active_buf.len();
+            if space == 0 {
+                let next_buf = self.take_chunk_buffer();
+                let filled = std::mem::replace(&mut self.active_buf, next_buf);
+                self.submit_chunk(filled)?;
+                continue;
+            }
+
+            let to_copy = buf.len().min(space);
+            self.active_buf.extend_from_slice(&buf[..to_copy]);
+            buf = &buf[to_copy..];
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.drain_ready_results()?;
+        self.inner_mut()?.flush()
+    }
+}
+
+fn lz4_write_worker_loop(
+    queue: Arc<(Mutex<SharedLz4WriteQueue>, Condvar)>,
+    cancel: Arc<AtomicBool>,
+    result_tx: mpsc::Sender<io::Result<Lz4WriteResult>>,
+) {
+    let mut scratch = vec![0u8; get_maximum_output_size(LZ4_BLOCK_BYTES)];
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+
+        let job = {
+            let (lock, cvar) = &*queue;
+            let Ok(mut guard) = lock.lock() else {
+                break;
+            };
+            while guard.jobs.is_empty() && !guard.closed && !cancel.load(Ordering::Relaxed) {
+                guard = match cvar.wait(guard) {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+            }
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            match guard.jobs.pop_front() {
+                Some(job) => job,
+                None if guard.closed => break,
+                None => continue,
+            }
+        };
+
+        let result = (|| -> io::Result<Lz4WriteResult> {
+            let raw_len = job.data.len();
+            let comp_len = compress_into(&job.data, &mut scratch)
+                .map_err(|e| io::Error::other(format!("LZ4 block compression error: {e}")))?;
+
+            if comp_len < raw_len {
+                Ok(Lz4WriteResult {
+                    index: job.index,
+                    compressed: scratch[..comp_len].to_vec(),
+                    block_size_header: comp_len as u32,
+                    recycled_data: job.data,
+                })
+            } else {
+                Ok(Lz4WriteResult {
+                    index: job.index,
+                    compressed: Vec::new(),
+                    block_size_header: LZ4_UNCOMPRESSED_BIT | (raw_len as u32),
+                    recycled_data: job.data,
+                })
+            }
+        })();
+
+        let is_err = result.is_err();
+        if result_tx.send(result).is_err() || is_err {
+            break;
+        }
+    }
+}
+
+struct Lz4FrameSpec {
+    max_block_bytes: usize,
+    has_block_checksum: bool,
+    has_content_checksum: bool,
+}
+
+enum Lz4HeaderProbe {
+    Parallel(Lz4FrameSpec),
+    Sequential(Vec<u8>),
+    Eof,
+}
+
+fn read_exact_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
+}
+
+fn probe_lz4_frame_header<R: Read>(reader: &mut R) -> io::Result<Lz4HeaderProbe> {
+    let mut magic_buf = [0u8; 4];
+    let n = read_exact_or_eof(reader, &mut magic_buf)?;
+    if n == 0 {
+        return Ok(Lz4HeaderProbe::Eof);
+    }
+    if n < 4 || u32::from_le_bytes(magic_buf) != LZ4_FRAME_MAGIC {
+        return Ok(Lz4HeaderProbe::Sequential(magic_buf[..n].to_vec()));
+    }
+
+    let mut desc = [0u8; 2];
+    let dn = read_exact_or_eof(reader, &mut desc)?;
+    if dn < 2 {
+        let mut prefix = Vec::with_capacity(4 + dn);
+        prefix.extend_from_slice(&magic_buf);
+        prefix.extend_from_slice(&desc[..dn]);
+        return Ok(Lz4HeaderProbe::Sequential(prefix));
+    }
+
+    let flg = desc[0];
+    let bd = desc[1];
+    let version_ok = (flg & LZ4_FLG_VERSION_MASK) == LZ4_FLG_VERSION_BITS;
+    let reserved_ok = (flg & LZ4_FLG_RESERVED_MASK) == 0;
+    let indep = (flg & LZ4_FLG_INDEP_BLOCKS) != 0;
+    let has_content_size = (flg & LZ4_FLG_CONTENT_SIZE) != 0;
+    let has_dict_id = (flg & LZ4_FLG_DICT_ID) != 0;
+    let max_block_bytes = match (bd >> 4) & 0x07 {
+        4 => Some(64 * 1024),
+        5 => Some(256 * 1024),
+        6 => Some(1024 * 1024),
+        7 => Some(4 * 1024 * 1024),
+        8 => Some(8 * 1024 * 1024),
+        _ => None,
+    };
+
+    let mut raw_desc = Vec::with_capacity(14);
+    raw_desc.extend_from_slice(&desc);
+
+    if has_content_size {
+        let mut csize = [0u8; 8];
+        let cn = read_exact_or_eof(reader, &mut csize)?;
+        raw_desc.extend_from_slice(&csize[..cn]);
+        if cn < 8 {
+            let mut prefix = Vec::with_capacity(4 + raw_desc.len());
+            prefix.extend_from_slice(&magic_buf);
+            prefix.extend_from_slice(&raw_desc);
+            return Ok(Lz4HeaderProbe::Sequential(prefix));
+        }
+    }
+
+    if has_dict_id {
+        let mut did = [0u8; 4];
+        let d_n = read_exact_or_eof(reader, &mut did)?;
+        raw_desc.extend_from_slice(&did[..d_n]);
+        let mut prefix = Vec::with_capacity(4 + raw_desc.len());
+        prefix.extend_from_slice(&magic_buf);
+        prefix.extend_from_slice(&raw_desc);
+        return Ok(Lz4HeaderProbe::Sequential(prefix));
+    }
+
+    let mut hc = [0u8; 1];
+    let hn = read_exact_or_eof(reader, &mut hc)?;
+    if hn == 0 {
+        let mut prefix = Vec::with_capacity(4 + raw_desc.len());
+        prefix.extend_from_slice(&magic_buf);
+        prefix.extend_from_slice(&raw_desc);
+        return Ok(Lz4HeaderProbe::Sequential(prefix));
+    }
+
+    let expected_hc = ((XxHash32::oneshot(0, &raw_desc) >> 8) & 0xff) as u8;
+    let Some(max_block_bytes) = max_block_bytes else {
+        let mut prefix = Vec::with_capacity(5 + raw_desc.len());
+        prefix.extend_from_slice(&magic_buf);
+        prefix.extend_from_slice(&raw_desc);
+        prefix.push(hc[0]);
+        return Ok(Lz4HeaderProbe::Sequential(prefix));
+    };
+
+    if !version_ok || !reserved_ok || !indep || hc[0] != expected_hc {
+        let mut prefix = Vec::with_capacity(5 + raw_desc.len());
+        prefix.extend_from_slice(&magic_buf);
+        prefix.extend_from_slice(&raw_desc);
+        prefix.push(hc[0]);
+        return Ok(Lz4HeaderProbe::Sequential(prefix));
+    }
+
+    Ok(Lz4HeaderProbe::Parallel(Lz4FrameSpec {
+        max_block_bytes,
+        has_block_checksum: (flg & LZ4_FLG_BLOCK_CHECKSUM) != 0,
+        has_content_checksum: (flg & LZ4_FLG_CONTENT_CHECKSUM) != 0,
+    }))
+}
+
+struct Lz4ReadJob {
+    index: usize,
+    payload: Vec<u8>,
+    is_uncompressed: bool,
+    max_block_bytes: usize,
+    expected_block_crc: Option<u32>,
+}
+
+struct SharedLz4ReadQueue {
+    jobs: VecDeque<Lz4ReadJob>,
+    closed: bool,
+}
+
+enum Lz4DecodedItem<R> {
+    Block(Vec<u8>),
+    FrameEnd { expected_content_crc: Option<u32> },
+    SwitchSequential { prefix: Vec<u8>, reader: R },
+}
+
+enum Lz4ReaderState<R: Read + Send + 'static> {
+    Init {
+        reader: Option<R>,
+        threads: usize,
+    },
+    Parallel {
+        result_rx: mpsc::Receiver<io::Result<(usize, Lz4DecodedItem<R>)>>,
+        pending: BTreeMap<usize, Lz4DecodedItem<R>>,
+        next_index: usize,
+        cur_block: Vec<u8>,
+        cur_pos: usize,
+        content_hasher: XxHash32,
+        queue: Arc<(Mutex<SharedLz4ReadQueue>, Condvar)>,
+        cancel: Arc<AtomicBool>,
+        handles: Vec<JoinHandle<()>>,
+        feeder_done: bool,
+    },
+    Sequential {
+        decoder: Box<dyn Read>,
+    },
+    Done,
+}
+
+/// Multi-threaded LZ4 Frame reader (`ParallelLz4Reader`).
+///
+/// Decodes standard LZ4 frames with independent blocks across worker threads while
+/// transparently falling back to `lz4_flex::frame::FrameDecoder` for linked blocks,
+/// dictionary frames, legacy frames, or single-threaded mode.
+pub(crate) struct ParallelLz4Reader<R: Read + Send + 'static> {
+    state: Lz4ReaderState<R>,
+}
+
+impl<R: Read + Send + 'static> ParallelLz4Reader<R> {
+    pub(crate) fn new(reader: R, threads: usize) -> Self {
+        Self {
+            state: Lz4ReaderState::Init {
+                reader: Some(reader),
+                threads: threads.clamp(1, 16),
+            },
+        }
+    }
+
+    fn init_reader(&mut self) -> io::Result<()> {
+        let Lz4ReaderState::Init { reader, threads } = &mut self.state else {
+            return Ok(());
+        };
+        let mut inner = reader
+            .take()
+            .ok_or_else(|| io::Error::other("ParallelLz4Reader already initialized"))?;
+
+        if *threads <= 1 {
+            self.state = Lz4ReaderState::Sequential {
+                decoder: Box::new(Lz4FrameDecoder::new(inner)),
+            };
+            return Ok(());
+        }
+
+        let first_spec = match probe_lz4_frame_header(&mut inner)? {
+            Lz4HeaderProbe::Eof => {
+                self.state = Lz4ReaderState::Done;
+                return Ok(());
+            }
+            Lz4HeaderProbe::Sequential(prefix) => {
+                self.state = Lz4ReaderState::Sequential {
+                    decoder: Box::new(Lz4FrameDecoder::new(Cursor::new(prefix).chain(inner))),
+                };
+                return Ok(());
+            }
+            Lz4HeaderProbe::Parallel(spec) => spec,
+        };
+
+        let worker_count = (*threads).clamp(2, 16);
+        let max_queued_jobs = worker_count.saturating_mul(2);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let queue = Arc::new((
+            Mutex::new(SharedLz4ReadQueue {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let (res_tx, res_rx) = mpsc::channel::<io::Result<(usize, Lz4DecodedItem<R>)>>();
+        let mut handles = Vec::with_capacity(worker_count + 1);
+
+        for _ in 0..worker_count {
+            let q = Arc::clone(&queue);
+            let tx = res_tx.clone();
+            let cancel_flag = Arc::clone(&cancel);
+            handles.push(thread::spawn(move || {
+                loop {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let job = {
+                        let (lock, cvar) = &*q;
+                        let Ok(mut guard) = lock.lock() else {
+                            break;
+                        };
+                        while guard.jobs.is_empty()
+                            && !guard.closed
+                            && !cancel_flag.load(Ordering::Relaxed)
+                        {
+                            guard = match cvar.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                        if cancel_flag.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        match guard.jobs.pop_front() {
+                            Some(j) => {
+                                cvar.notify_all();
+                                j
+                            }
+                            None if guard.closed => break,
+                            None => continue,
+                        }
+                    };
+
+                    let out_res = (|| -> io::Result<(usize, Lz4DecodedItem<R>)> {
+                        if let Some(expected_crc) = job.expected_block_crc {
+                            let actual_crc = XxHash32::oneshot(0, &job.payload);
+                            if actual_crc != expected_crc {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "LZ4 block checksum mismatch",
+                                ));
+                            }
+                        }
+                        if job.is_uncompressed {
+                            return Ok((job.index, Lz4DecodedItem::Block(job.payload)));
+                        }
+                        let mut out = vec![0u8; job.max_block_bytes];
+                        let written = decompress_into(&job.payload, &mut out).map_err(|e| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!("LZ4 block decode error: {e}"),
+                            )
+                        })?;
+                        out.truncate(written);
+                        Ok((job.index, Lz4DecodedItem::Block(out)))
+                    })();
+
+                    let is_err = out_res.is_err();
+                    if tx.send(out_res).is_err() || is_err {
+                        break;
+                    }
+                }
+            }));
+        }
+
+        let feeder_tx = res_tx.clone();
+        let feeder_cancel = Arc::clone(&cancel);
+        let feeder_queue = Arc::clone(&queue);
+        drop(res_tx);
+        handles.push(thread::spawn(move || {
+            let close_queue = || {
+                let (lock, cvar) = &*feeder_queue;
+                if let Ok(mut guard) = lock.lock() {
+                    guard.closed = true;
+                    cvar.notify_all();
+                }
+            };
+            let mut spec = first_spec;
+            let mut next_index = 0usize;
+
+            loop {
+                if feeder_cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                let mut len_buf = [0u8; 4];
+                if let Err(err) = inner.read_exact(&mut len_buf) {
+                    let _ = feeder_tx.send(Err(err));
+                    break;
+                }
+                let raw_header = u32::from_le_bytes(len_buf);
+
+                if raw_header == 0 {
+                    let expected_content_crc = if spec.has_content_checksum {
+                        let mut crc_buf = [0u8; 4];
+                        if let Err(err) = inner.read_exact(&mut crc_buf) {
+                            let _ = feeder_tx.send(Err(err));
+                            break;
+                        }
+                        Some(u32::from_le_bytes(crc_buf))
+                    } else {
+                        None
+                    };
+
+                    let end_idx = next_index;
+                    next_index += 1;
+                    if feeder_tx
+                        .send(Ok((
+                            end_idx,
+                            Lz4DecodedItem::FrameEnd {
+                                expected_content_crc,
+                            },
+                        )))
+                        .is_err()
+                    {
+                        break;
+                    }
+
+                    match probe_lz4_frame_header(&mut inner) {
+                        Ok(Lz4HeaderProbe::Eof) => break,
+                        Ok(Lz4HeaderProbe::Parallel(next_spec)) => {
+                            spec = next_spec;
+                            continue;
+                        }
+                        Ok(Lz4HeaderProbe::Sequential(prefix)) => {
+                            let sw_idx = next_index;
+                            let _ = feeder_tx.send(Ok((
+                                sw_idx,
+                                Lz4DecodedItem::SwitchSequential {
+                                    prefix,
+                                    reader: inner,
+                                },
+                            )));
+                            break;
+                        }
+                        Err(err) => {
+                            let _ = feeder_tx.send(Err(err));
+                            break;
+                        }
+                    }
+                }
+
+                let is_uncompressed = (raw_header & LZ4_UNCOMPRESSED_BIT) != 0;
+                let payload_len = (raw_header & !LZ4_UNCOMPRESSED_BIT) as usize;
+                if payload_len > spec.max_block_bytes {
+                    let _ = feeder_tx.send(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "LZ4 block size ({payload_len}) exceeds frame maximum ({})",
+                            spec.max_block_bytes
+                        ),
+                    )));
+                    break;
+                }
+
+                let mut payload = vec![0u8; payload_len];
+                if let Err(err) = inner.read_exact(&mut payload) {
+                    let _ = feeder_tx.send(Err(err));
+                    break;
+                }
+
+                let expected_block_crc = if spec.has_block_checksum {
+                    let mut crc_buf = [0u8; 4];
+                    if let Err(err) = inner.read_exact(&mut crc_buf) {
+                        let _ = feeder_tx.send(Err(err));
+                        break;
+                    }
+                    Some(u32::from_le_bytes(crc_buf))
+                } else {
+                    None
+                };
+
+                let job_idx = next_index;
+                next_index += 1;
+                let (lock, cvar) = &*feeder_queue;
+                let Ok(mut guard) = lock.lock() else {
+                    break;
+                };
+                while guard.jobs.len() >= max_queued_jobs
+                    && !guard.closed
+                    && !feeder_cancel.load(Ordering::Relaxed)
+                {
+                    guard = match cvar.wait(guard) {
+                        Ok(g) => g,
+                        Err(_) => return,
+                    };
+                }
+                if feeder_cancel.load(Ordering::Relaxed) || guard.closed {
+                    break;
+                }
+                guard.jobs.push_back(Lz4ReadJob {
+                    index: job_idx,
+                    payload,
+                    is_uncompressed,
+                    max_block_bytes: spec.max_block_bytes,
+                    expected_block_crc,
+                });
+                cvar.notify_all();
+            }
+            close_queue();
+        }));
+
+        self.state = Lz4ReaderState::Parallel {
+            result_rx: res_rx,
+            pending: BTreeMap::new(),
+            next_index: 0,
+            cur_block: Vec::new(),
+            cur_pos: 0,
+            content_hasher: XxHash32::with_seed(0),
+            queue,
+            cancel,
+            handles,
+            feeder_done: false,
+        };
+        Ok(())
+    }
+}
+
+impl<R: Read + Send + 'static> Drop for ParallelLz4Reader<R> {
+    fn drop(&mut self) {
+        if let Lz4ReaderState::Parallel {
+            queue,
+            cancel,
+            handles,
+            ..
+        } = &mut self.state
+        {
+            cancel.store(true, Ordering::Relaxed);
+            {
+                let (lock, cvar) = &**queue;
+                if let Ok(mut guard) = lock.lock() {
+                    guard.closed = true;
+                    cvar.notify_all();
+                }
+            }
+            for h in handles.drain(..) {
+                let _ = h.join();
+            }
+        }
+    }
+}
+
+impl<R: Read + Send + 'static> Read for ParallelLz4Reader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+
+        loop {
+            match &mut self.state {
+                Lz4ReaderState::Init { .. } => {
+                    self.init_reader()?;
+                }
+                Lz4ReaderState::Done => return Ok(0),
+                Lz4ReaderState::Sequential { decoder } => return decoder.read(buf),
+                Lz4ReaderState::Parallel {
+                    result_rx,
+                    pending,
+                    next_index,
+                    cur_block,
+                    cur_pos,
+                    content_hasher,
+                    queue,
+                    cancel,
+                    handles,
+                    feeder_done,
+                } => {
+                    if *cur_pos < cur_block.len() {
+                        let avail = cur_block.len() - *cur_pos;
+                        let n = avail.min(buf.len());
+                        buf[..n].copy_from_slice(&cur_block[*cur_pos..(*cur_pos + n)]);
+                        *cur_pos += n;
+                        return Ok(n);
+                    }
+
+                    while !pending.contains_key(next_index) {
+                        if *feeder_done {
+                            for h in handles.drain(..) {
+                                let _ = h.join();
+                            }
+                            self.state = Lz4ReaderState::Done;
+                            return Ok(0);
+                        }
+                        match result_rx.recv() {
+                            Ok(Ok((idx, item))) => {
+                                pending.insert(idx, item);
+                            }
+                            Ok(Err(err)) => {
+                                cancel.store(true, Ordering::Relaxed);
+                                {
+                                    let (lock, cvar) = &**queue;
+                                    if let Ok(mut guard) = lock.lock() {
+                                        guard.closed = true;
+                                        cvar.notify_all();
+                                    }
+                                }
+                                for h in handles.drain(..) {
+                                    let _ = h.join();
+                                }
+                                self.state = Lz4ReaderState::Done;
+                                return Err(err);
+                            }
+                            Err(_) => {
+                                *feeder_done = true;
+                                if pending.is_empty() {
+                                    for h in handles.drain(..) {
+                                        let _ = h.join();
+                                    }
+                                    self.state = Lz4ReaderState::Done;
+                                    return Ok(0);
+                                }
+                            }
+                        }
+                    }
+
+                    let item = pending.remove(next_index).unwrap();
+                    *next_index += 1;
+
+                    match item {
+                        Lz4DecodedItem::Block(bytes) => {
+                            content_hasher.write(&bytes);
+                            *cur_block = bytes;
+                            *cur_pos = 0;
+                        }
+                        Lz4DecodedItem::FrameEnd {
+                            expected_content_crc,
+                        } => {
+                            if let Some(expected) = expected_content_crc {
+                                let actual = content_hasher.finish_32();
+                                if actual != expected {
+                                    cancel.store(true, Ordering::Relaxed);
+                                    {
+                                        let (lock, cvar) = &**queue;
+                                        if let Ok(mut guard) = lock.lock() {
+                                            guard.closed = true;
+                                            cvar.notify_all();
+                                        }
+                                    }
+                                    for h in handles.drain(..) {
+                                        let _ = h.join();
+                                    }
+                                    self.state = Lz4ReaderState::Done;
+                                    return Err(io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        "LZ4 frame content checksum mismatch",
+                                    ));
+                                }
+                            }
+                            *content_hasher = XxHash32::with_seed(0);
+                        }
+                        Lz4DecodedItem::SwitchSequential { prefix, reader } => {
+                            for h in handles.drain(..) {
+                                let _ = h.join();
+                            }
+                            self.state = Lz4ReaderState::Sequential {
+                                decoder: Box::new(Lz4FrameDecoder::new(
+                                    Cursor::new(prefix).chain(reader),
+                                )),
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Read;
@@ -601,5 +1593,101 @@ mod tests {
                 .unwrap();
             assert_eq!(decoded, payload);
         }
+    }
+
+    #[test]
+    fn parallel_bzip2_decodes_single_and_multi_stream_with_mibz2() {
+        let compressible: Vec<u8> = (0..(3 * 1024 * 1024 + 777))
+            .map(|i| b"fastzip-mibz2-parallel-bzip2\n"[i % 29])
+            .collect();
+
+        // Single-stream standard BZip2 encoded via bzip2 crate
+        let mut single_enc = BzEncoder::new(Vec::new(), BzCompression::new(6));
+        single_enc.write_all(&compressible).unwrap();
+        let single_bz2 = single_enc.finish().unwrap();
+
+        let mut out_single = Vec::new();
+        open_parallel_bzip2_reader(Cursor::new(single_bz2))
+            .read_to_end(&mut out_single)
+            .unwrap();
+        assert_eq!(out_single, compressible);
+
+        // Multi-stream BZip2 encoded via ParallelBzip2Writer
+        let mut multi_enc = ParallelBzip2Writer::new(Vec::new(), 6, 4);
+        multi_enc.write_all(&compressible).unwrap();
+        let multi_bz2 = multi_enc.finish().unwrap();
+
+        let mut out_multi = Vec::new();
+        open_parallel_bzip2_reader(Cursor::new(multi_bz2))
+            .read_to_end(&mut out_multi)
+            .unwrap();
+        assert_eq!(out_multi, compressible);
+
+        // Empty payload
+        let empty_enc = ParallelBzip2Writer::new(Vec::new(), 6, 4);
+        let empty_bz2 = empty_enc.finish().unwrap();
+        let mut out_empty = Vec::new();
+        open_parallel_bzip2_reader(Cursor::new(empty_bz2))
+            .read_to_end(&mut out_empty)
+            .unwrap();
+        assert!(out_empty.is_empty());
+    }
+
+    #[test]
+    fn parallel_lz4_roundtrips_with_standard_and_parallel_decoders() {
+        // Compressible + incompressible mixed 14 MiB payload across multiple 4 MiB blocks
+        let mut payload = Vec::with_capacity(14 * 1024 * 1024 + 123);
+        for i in 0..(9 * 1024 * 1024 + 123) {
+            payload.push(b"fastzip-parallel-lz4-frame-compressible-block\n"[i % 46]);
+        }
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..(5 * 1024 * 1024) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            payload.push((state >> 24) as u8);
+        }
+
+        for test_slice in [&[][..], &payload[..137], &payload[..]] {
+            let mut writer = ParallelLz4Writer::new(Vec::new(), 4).unwrap();
+            for chunk in test_slice.chunks(99_991) {
+                writer.write_all(chunk).unwrap();
+            }
+            let compressed = writer.finish().unwrap();
+
+            let mut decoded_std = Vec::new();
+            Lz4FrameDecoder::new(&compressed[..])
+                .read_to_end(&mut decoded_std)
+                .unwrap();
+            assert_eq!(decoded_std, test_slice);
+
+            let mut decoded_par = Vec::new();
+            ParallelLz4Reader::new(Cursor::new(compressed.clone()), 4)
+                .read_to_end(&mut decoded_par)
+                .unwrap();
+            assert_eq!(decoded_par, test_slice);
+        }
+
+        // Concatenated LZ4 frames + linked-block fallback via ParallelLz4Reader
+        let part_a = b"first-concatenated-frame-payload".repeat(250_000);
+        let part_b = b"second-concatenated-frame-payload".repeat(150_000);
+        let mut w1 = ParallelLz4Writer::new(Vec::new(), 4).unwrap();
+        w1.write_all(&part_a).unwrap();
+        let mut combined = w1.finish().unwrap();
+
+        let linked_info = lz4_flex::frame::FrameInfo::new()
+            .block_size(lz4_flex::frame::BlockSize::Max64KB)
+            .block_mode(lz4_flex::frame::BlockMode::Linked);
+        let mut w2 = lz4_flex::frame::FrameEncoder::with_frame_info(linked_info, Vec::new());
+        w2.write_all(&part_b).unwrap();
+        combined.extend_from_slice(&w2.finish().unwrap());
+
+        let mut expected = part_a;
+        expected.extend_from_slice(&part_b);
+        let mut decoded_concat = Vec::new();
+        ParallelLz4Reader::new(Cursor::new(combined), 4)
+            .read_to_end(&mut decoded_concat)
+            .unwrap();
+        assert_eq!(decoded_concat, expected);
     }
 }
