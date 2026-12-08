@@ -11,13 +11,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::archive::{CompressionFormat, CompressionLevel, ZipCompressionMethod};
 #[cfg(target_os = "windows")]
-use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
-#[cfg(target_os = "windows")]
-use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+use windows_sys::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND,
+};
 #[cfg(target_os = "windows")]
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
-    RegCloseKey, RegCreateKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, REG_SZ,
+    RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW,
 };
 
 const SETTINGS_SECTION: &str = "ui";
@@ -33,6 +34,12 @@ const SETTINGS_DIR_NAME: &str = "FastZIP";
 const AUTOSTART_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(target_os = "windows")]
 const AUTOSTART_VALUE_NAME: &str = "FastZIP";
+#[cfg(target_os = "windows")]
+const SHELL_COMPRESS_KEY: &str = r"Software\Classes\AllFilesystemObjects\shell\FastZIPCompressTo";
+#[cfg(target_os = "windows")]
+const SHELL_ARCHIVE_EXTENSIONS: &[&str] = &[
+    ".zip", ".7z", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".zst", ".lz4", ".rar", ".iso", ".wim",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppPreferences {
@@ -569,6 +576,198 @@ fn delete_autostart_value(root: HKEY) -> Result<()> {
 #[cfg(target_os = "windows")]
 fn wide_null(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain(Some(0)).collect()
+}
+
+#[cfg(target_os = "windows")]
+fn create_hkcu_key(subkey_path: &str) -> Result<RegistryKey> {
+    let subkey = wide_null(OsStr::new(subkey_path));
+    let mut key: HKEY = std::ptr::null_mut();
+    let status = unsafe { RegCreateKeyW(HKEY_CURRENT_USER, subkey.as_ptr(), &mut key) };
+    if status != 0 {
+        return Err(anyhow!(
+            "Failed to create HKCU registry key '{subkey_path}' (Windows error code {status})"
+        ));
+    }
+    Ok(RegistryKey(key))
+}
+
+#[cfg(target_os = "windows")]
+fn set_hkcu_string(subkey_path: &str, name: Option<&str>, value: &str) -> Result<()> {
+    let key = create_hkcu_key(subkey_path)?;
+    let value_name = wide_null(OsStr::new(name.unwrap_or("")));
+    let value_name_ptr = if name.is_some() {
+        value_name.as_ptr()
+    } else {
+        std::ptr::null()
+    };
+    let wide_val = wide_null(OsStr::new(value));
+    let data_len = (wide_val.len() * std::mem::size_of::<u16>()) as u32;
+    let status = unsafe {
+        RegSetValueExW(
+            key.0,
+            value_name_ptr,
+            0,
+            REG_SZ,
+            wide_val.as_ptr().cast::<u8>(),
+            data_len,
+        )
+    };
+    if status != 0 {
+        return Err(anyhow!(
+            "Failed to set HKCU registry value under '{subkey_path}' (Windows error code {status})"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn delete_hkcu_tree(subkey_path: &str) -> Result<()> {
+    let subkey = wide_null(OsStr::new(subkey_path));
+    let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, subkey.as_ptr()) };
+    if status == 0 || status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "Failed to remove HKCU registry tree '{subkey_path}' (Windows error code {status})"
+    ))
+}
+
+#[cfg(target_os = "windows")]
+pub fn load_shell_menu_enabled() -> Result<bool> {
+    let subkey = wide_null(OsStr::new(SHELL_COMPRESS_KEY));
+    let mut key: HKEY = std::ptr::null_mut();
+    let status =
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey.as_ptr(), 0, KEY_READ, &mut key) };
+    if status == 0 {
+        let _guard = RegistryKey(key);
+        return Ok(true);
+    }
+    if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+        return Ok(false);
+    }
+    Ok(false)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn load_shell_menu_enabled() -> Result<bool> {
+    Ok(false)
+}
+
+#[cfg(target_os = "windows")]
+pub fn save_shell_menu_enabled(executable_path: &Path, enabled: bool, is_zh: bool) -> Result<()> {
+    if enabled {
+        let resolved = executable_path
+            .canonicalize()
+            .unwrap_or_else(|_| executable_path.to_path_buf());
+        let resolved_str = resolved.to_string_lossy();
+        let exe = resolved_str
+            .strip_prefix(r"\\?\")
+            .unwrap_or(resolved_str.as_ref());
+        let icon = format!("{exe},0");
+
+        let compress_label = if is_zh {
+            "用 FastZIP 压缩"
+        } else {
+            "Compress with FastZIP"
+        };
+        let smart_extract_label = if is_zh {
+            "用 FastZIP 智能解压"
+        } else {
+            "Smart Extract with FastZIP"
+        };
+        let open_label = if is_zh {
+            "用 FastZIP 浏览"
+        } else {
+            "Open in FastZIP"
+        };
+        let more_label = if is_zh {
+            "更多格式..."
+        } else {
+            "More options..."
+        };
+
+        set_hkcu_string(SHELL_COMPRESS_KEY, Some("MUIVerb"), compress_label)?;
+        set_hkcu_string(SHELL_COMPRESS_KEY, Some("Icon"), &icon)?;
+        set_hkcu_string(SHELL_COMPRESS_KEY, Some("MultiSelectModel"), "Player")?;
+        set_hkcu_string(SHELL_COMPRESS_KEY, Some("SubCommands"), "")?;
+
+        let sub_items = [
+            (
+                "01_zip",
+                "ZIP",
+                format!("\"{exe}\" shell-compress --format zip \"%1\""),
+            ),
+            (
+                "02_7z",
+                "7Z",
+                format!("\"{exe}\" shell-compress --format 7z \"%1\""),
+            ),
+            (
+                "03_tarzst",
+                "TAR.ZST",
+                format!("\"{exe}\" shell-compress --format tar.zst \"%1\""),
+            ),
+            (
+                "04_targz",
+                "TAR.GZ",
+                format!("\"{exe}\" shell-compress --format tar.gz \"%1\""),
+            ),
+            (
+                "05_more",
+                more_label,
+                format!("\"{exe}\" shell-compress \"%1\""),
+            ),
+        ];
+        for (verb, label, cmd) in sub_items {
+            let verb_key = format!(r"{SHELL_COMPRESS_KEY}\shell\{verb}");
+            set_hkcu_string(&verb_key, Some("MUIVerb"), label)?;
+            set_hkcu_string(&verb_key, Some("Icon"), &icon)?;
+            set_hkcu_string(&verb_key, Some("MultiSelectModel"), "Player")?;
+            let cmd_key = format!(r"{verb_key}\command");
+            set_hkcu_string(&cmd_key, None, &cmd)?;
+        }
+
+        let extract_cmd = format!("\"{exe}\" shell-extract \"%1\"");
+        let open_cmd = format!("\"{exe}\" --archive \"%1\"");
+        for ext in SHELL_ARCHIVE_EXTENSIONS {
+            let extract_key =
+                format!(r"Software\Classes\SystemFileAssociations\{ext}\shell\FastZIPSmartExtract");
+            set_hkcu_string(&extract_key, None, smart_extract_label)?;
+            set_hkcu_string(&extract_key, Some("MUIVerb"), smart_extract_label)?;
+            set_hkcu_string(&extract_key, Some("Icon"), &icon)?;
+            set_hkcu_string(&format!(r"{extract_key}\command"), None, &extract_cmd)?;
+
+            let open_key =
+                format!(r"Software\Classes\SystemFileAssociations\{ext}\shell\FastZIPOpen");
+            set_hkcu_string(&open_key, None, open_label)?;
+            set_hkcu_string(&open_key, Some("MUIVerb"), open_label)?;
+            set_hkcu_string(&open_key, Some("Icon"), &icon)?;
+            set_hkcu_string(&format!(r"{open_key}\command"), None, &open_cmd)?;
+        }
+        return Ok(());
+    }
+
+    delete_hkcu_tree(SHELL_COMPRESS_KEY)?;
+    for ext in SHELL_ARCHIVE_EXTENSIONS {
+        delete_hkcu_tree(&format!(
+            r"Software\Classes\SystemFileAssociations\{ext}\shell\FastZIPSmartExtract"
+        ))?;
+        delete_hkcu_tree(&format!(
+            r"Software\Classes\SystemFileAssociations\{ext}\shell\FastZIPOpen"
+        ))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn save_shell_menu_enabled(
+    _executable_path: &Path,
+    _enabled: bool,
+    _is_zh: bool,
+) -> Result<()> {
+    Err(anyhow!(
+        "Context menu integration is only supported on Windows"
+    ))
 }
 
 // --- Presets ---

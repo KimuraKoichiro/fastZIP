@@ -1,12 +1,4 @@
-export type PageKey =
-  | "explorer"
-  | "compress"
-  | "compare"
-  | "files"
-  | "tasks"
-  | "benchmark"
-  | "logs"
-  | "settings";
+export type PageKey = "explorer" | "compress";
 
 export type ArchiveFormat =
   | "seven_zip"
@@ -149,87 +141,10 @@ export interface ChecksumResult {
   elapsed: number;
 }
 
-export type DataKind = "compressible" | "incompressible";
-
-export interface BenchmarkEntry {
-  format: CompressionFormat;
-  level: CompressionLevel;
-  data_kind: DataKind;
-  input_bytes: number;
-  output_bytes: number;
-  elapsed: number;
-}
-
-export type ArchiveDiffKind = "added" | "removed" | "modified" | "unchanged";
-
-export interface ArchiveDiffEntry {
-  path: string;
-  is_dir: boolean;
-  kind: ArchiveDiffKind;
-  left_size: number | null;
-  right_size: number | null;
-  left_packed: number | null;
-  right_packed: number | null;
-  size_delta: number;
-}
-
-export interface ArchiveDiffReport {
-  left_path: string;
-  right_path: string;
-  left_format: ArchiveFormat;
-  right_format: ArchiveFormat;
-  left_total_size: number;
-  right_total_size: number;
-  left_total_packed: number;
-  right_total_packed: number;
-  added_count: number;
-  removed_count: number;
-  modified_count: number;
-  unchanged_count: number;
-  entries: ArchiveDiffEntry[];
-}
-
-export interface BenchmarkProgressEvent {
-  task_id: number;
-  completed: number;
-  total: number;
-  entry: BenchmarkEntry;
-}
-
-export interface BenchmarkCompletedEvent {
-  task_id: number;
-  entries: BenchmarkEntry[];
-}
-
-export interface BenchmarkFailedEvent {
-  task_id: number;
-  error: string;
-}
-
-export interface BenchmarkCanceledEvent {
-  task_id: number;
-}
-
 export interface ReleaseInfo {
   version: string;
   download_url: string;
   body: string;
-}
-
-export interface FileInfo {
-  path: string;
-  name: string;
-  is_dir: boolean;
-  is_hidden: boolean;
-  is_archive: boolean;
-  size: number;
-  modified_secs: number;
-}
-
-export interface QuickPlace {
-  label: string;
-  path: string;
-  kind: "drive" | "home" | "desktop" | "downloads" | "documents";
 }
 
 export interface PathStat {
@@ -259,6 +174,7 @@ export interface SystemInfo {
 
 export type LaunchIntent =
   | { kind: "open_archive"; path: string }
+  | { kind: "extract"; path: string }
   | { kind: "compress"; sources: string[]; format: CompressionFormat | null };
 
 export interface DecodedPreset {

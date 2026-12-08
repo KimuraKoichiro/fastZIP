@@ -1,7 +1,6 @@
 import { create } from "zustand";
 import { tauriInvoke } from "../lib/tauri";
 import { buildArchiveTreeIndex, type ArchiveTreeIndex } from "../lib/archiveTree";
-import { useLogStore } from "./logStore";
 import { useUIStore } from "./uiStore";
 import type {
   ArchiveEntry,
@@ -11,7 +10,7 @@ import type {
   TestReport,
 } from "../types";
 
-export type ExplorerViewMode = "tree" | "grid" | "flat" | "xray";
+export type ExplorerViewMode = "tree" | "flat";
 export type SortField = "name" | "size" | "packed" | "ratio";
 export type SortDir = "asc" | "desc";
 
@@ -38,7 +37,11 @@ interface ExplorerState {
   previewLoading: boolean;
   previewError: string;
 
-  openArchive: (path: string, passwordOverride?: string, encodingOverride?: FilenameEncoding) => Promise<void>;
+  openArchive: (
+    path: string,
+    passwordOverride?: string,
+    encodingOverride?: FilenameEncoding,
+  ) => Promise<void>;
   reloadEntries: (passwordOverride?: string, encodingOverride?: FilenameEncoding) => Promise<void>;
   closeArchive: () => void;
   setEncoding: (encoding: FilenameEncoding) => Promise<void>;
@@ -113,7 +116,6 @@ export const useExplorerStore = create<ExplorerState>()((set, get) => ({
       if (!inspection.backend_available) {
         const msg = inspection.backend_detail;
         set({ loading: false, error: msg });
-        useLogStore.getState().pushLog(msg, "warn", "explorer");
         return;
       }
 
@@ -136,9 +138,6 @@ export const useExplorerStore = create<ExplorerState>()((set, get) => ({
         passwordError: "",
       });
       useUIStore.getState().addRecentArchive(path);
-      useLogStore
-        .getState()
-        .pushLog(`Opened ${path} (${entries.length} entries)`, "info", "explorer");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (isPasswordError(msg)) {
@@ -150,7 +149,6 @@ export const useExplorerStore = create<ExplorerState>()((set, get) => ({
       } else {
         set({ loading: false, error: msg });
         useUIStore.getState().addToast(msg, "error");
-        useLogStore.getState().pushLog(`Failed to open ${path}: ${msg}`, "error", "explorer");
       }
     }
   },
@@ -269,19 +267,10 @@ export const useExplorerStore = create<ExplorerState>()((set, get) => ({
         password: password || null,
       });
       set({ testReport: report, testing: false });
-      const healthy = report.entries_failed === 0 && report.errors.length === 0;
-      useLogStore
-        .getState()
-        .pushLog(
-          `Integrity test for ${archivePath}: ${healthy ? "OK" : `${report.entries_failed} failed`} (${report.entries_tested} entries)`,
-          healthy ? "success" : "error",
-          "explorer",
-        );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       set({ testing: false });
       useUIStore.getState().addToast(`Integrity test failed: ${msg}`, "error");
-      useLogStore.getState().pushLog(`Integrity test failed: ${msg}`, "error", "explorer");
     }
   },
 

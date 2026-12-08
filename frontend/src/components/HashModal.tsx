@@ -56,21 +56,20 @@ export default function HashModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[4px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4"
       onClick={onClose}
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        initial={{ opacity: 0, scale: 0.97, y: 8 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-        className="w-full max-w-lg bezel-outer rounded-[24px] shadow-modal"
+        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+        className="w-full max-w-lg rounded-xl bg-base border border-line-strong shadow-modal p-5 space-y-4"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="bezel-inner rounded-[19px] p-6 space-y-5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h3 className="text-[16px] font-semibold text-ink-primary">{t("Checksum Verifier")}</h3>
-            <p className="text-[13px] text-ink-secondary truncate mt-0.5 tabular-nums" title={filePath}>
+            <h3 className="text-[15px] font-semibold text-ink-primary">{t("Checksum Verifier")}</h3>
+            <p className="text-[12.5px] text-ink-secondary truncate mt-0.5 tabular-nums" title={filePath}>
               {basename(filePath)}
               {results[0] ? ` (${formatBytes(results[0].file_size)})` : ""}
             </p>
@@ -78,66 +77,66 @@ export default function HashModal({
           <button
             type="button"
             onClick={onClose}
-            className="text-ink-muted hover:text-ink-primary p-1 rounded transition-colors duration-150"
+            className="text-ink-muted hover:text-ink-primary p-1 rounded-md hover:bg-hover transition-colors duration-100"
           >
-            <X size={16} weight="bold" />
+            <X size={15} weight="bold" />
           </button>
         </div>
 
         {loading && (
-          <div className="space-y-3 py-2">
-            <div className="h-12 rounded-lg bg-elevated animate-pulse" />
-            <div className="h-12 rounded-lg bg-elevated animate-pulse" />
-            <div className="h-12 rounded-lg bg-elevated animate-pulse" />
+          <div className="space-y-2.5 py-1">
+            <div className="h-11 rounded-lg bg-subtle animate-pulse" />
+            <div className="h-11 rounded-lg bg-subtle animate-pulse" />
+            <div className="h-11 rounded-lg bg-subtle animate-pulse" />
           </div>
         )}
 
         {error && (
-          <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-[13px] text-red-500">
+          <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-[12.5px] text-red-500">
             {error}
           </div>
         )}
 
         {!loading && !error && (
-          <div className="space-y-4">
+          <div className="space-y-3.5">
             <div className="divide-y divide-line-subtle border-y border-line-subtle">
               {results.map((r) => {
                 const isMatch = matchedAlgo === r.algorithm;
                 return (
                   <div
                     key={r.algorithm}
-                    className={`py-3 transition-colors duration-150 ${
+                    className={`py-2.5 transition-colors duration-100 ${
                       isMatch ? "bg-accent-soft px-2.5 -mx-2.5 rounded-md" : ""
                     }`}
                   >
                     <div className="flex items-center justify-between mb-1">
-                      <span className="text-[13px] font-semibold text-ink-secondary">
+                      <span className="text-[12px] font-semibold text-ink-secondary">
                         {r.algorithm.toUpperCase()}
                       </span>
                       <div className="flex items-center gap-3">
-                        <span className="text-[12px] text-ink-muted tabular-nums">
+                        <span className="text-[11.5px] text-ink-muted tabular-nums">
                           {formatDuration(r.elapsed)}
                         </span>
                         <button
                           type="button"
                           onClick={() => copyDigest(r.algorithm, r.hex_digest)}
-                          className="inline-flex items-center gap-1 text-[13px] font-medium text-accent-fg hover:underline"
+                          className="inline-flex items-center gap-1 text-[12px] font-medium text-accent-fg hover:underline"
                         >
                           {copiedAlgo === r.algorithm ? (
                             <>
-                              <Check size={13} weight="bold" />
+                              <Check size={12} weight="bold" />
                               <span>{t("Copied")}</span>
                             </>
                           ) : (
                             <>
-                              <Copy size={13} />
+                              <Copy size={12} />
                               <span>{t("Copy")}</span>
                             </>
                           )}
                         </button>
                       </div>
                     </div>
-                    <code className="block font-mono text-[12px] text-ink-primary break-all select-text">
+                    <code className="block font-mono text-[11.5px] text-ink-primary break-all select-text">
                       {r.hex_digest}
                     </code>
                   </div>
@@ -151,24 +150,24 @@ export default function HashModal({
                 value={expected}
                 onChange={(e) => setExpected(e.target.value)}
                 placeholder={t("Verify against expected hash...")}
-                className="w-full px-3 py-2 rounded-lg bg-elevated border border-line-subtle text-[13px] font-mono text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
+                className="w-full px-3 py-2 rounded-lg bg-subtle border border-line-subtle text-[12.5px] font-mono text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
               />
               {normalizedExpected && (
                 <div
-                  className={`mt-2.5 flex items-center gap-1.5 text-[13px] font-medium ${
+                  className={`mt-2 flex items-center gap-1.5 text-[12.5px] font-medium ${
                     matchedAlgo ? "text-emerald-600 dark:text-emerald-400" : "text-red-500"
                   }`}
                 >
                   {matchedAlgo ? (
                     <>
-                      <CheckCircle size={15} weight="fill" />
+                      <CheckCircle size={14} weight="fill" />
                       <span>
                         {t("Match")} ({matchedAlgo.toUpperCase()})
                       </span>
                     </>
                   ) : (
                     <>
-                      <WarningCircle size={15} weight="fill" />
+                      <WarningCircle size={14} weight="fill" />
                       <span>{t("Mismatch")}</span>
                     </>
                   )}
@@ -177,7 +176,6 @@ export default function HashModal({
             </div>
           </div>
         )}
-        </div>
       </motion.div>
     </div>
   );

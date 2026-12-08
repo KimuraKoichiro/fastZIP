@@ -24,6 +24,9 @@ pub enum LaunchIntent {
     OpenArchive {
         path: PathBuf,
     },
+    Extract {
+        path: PathBuf,
+    },
     Compress {
         sources: Vec<PathBuf>,
         format: Option<CompressionFormat>,

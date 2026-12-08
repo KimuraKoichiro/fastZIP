@@ -17,6 +17,18 @@ where
         return None;
     }
 
+    if items.first().is_some_and(|s| s == "shell-extract") {
+        for arg in items.iter().skip(1) {
+            if !arg.starts_with('-') {
+                let p = PathBuf::from(arg);
+                if p.exists() {
+                    return Some(LaunchIntent::Extract { path: p });
+                }
+            }
+        }
+        return None;
+    }
+
     if items.first().is_some_and(|s| s == "shell-compress") {
         let mut format: Option<CompressionFormat> = None;
         let mut sources: Vec<PathBuf> = Vec::new();
@@ -123,6 +135,8 @@ pub fn run() {
             settings_commands::set_theme,
             settings_commands::get_autostart_enabled,
             settings_commands::set_autostart_enabled,
+            settings_commands::get_shell_menu_enabled,
+            settings_commands::set_shell_menu_enabled,
             settings_commands::get_auto_update_enabled,
             settings_commands::set_auto_update_enabled,
             settings_commands::get_app_preferences,
@@ -169,6 +183,13 @@ mod tests {
 
         let pos_intent = parse_launch_intent_from_args([arc_z.to_str().unwrap()]).unwrap();
         assert!(matches!(pos_intent, LaunchIntent::OpenArchive { .. }));
+
+        let ext_intent =
+            parse_launch_intent_from_args(["shell-extract", arc_z.to_str().unwrap()]).unwrap();
+        match ext_intent {
+            LaunchIntent::Extract { path } => assert_eq!(path, arc_z),
+            _ => panic!("expected Extract launch intent"),
+        }
 
         let comp_intent = parse_launch_intent_from_args([
             "shell-compress",

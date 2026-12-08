@@ -11,15 +11,11 @@ import { useUIStore } from "./state/uiStore";
 import { useSettingsStore } from "./state/settingsStore";
 import { useExplorerStore } from "./state/explorerStore";
 import { useCompressStore } from "./state/compressStore";
+import { useTaskStore } from "./state/taskStore";
 import { tauriInvoke } from "./lib/tauri";
+import { basename } from "./lib/format";
 import ExplorerPage from "./pages/ExplorerPage";
 import CompressPage from "./pages/CompressPage";
-import ComparePage from "./pages/ComparePage";
-import TasksPage from "./pages/TasksPage";
-import FileManagerPage from "./pages/FileManagerPage";
-import BenchmarkPage from "./pages/BenchmarkPage";
-import SettingsPage from "./pages/SettingsPage";
-import LogsPage from "./pages/LogsPage";
 import type { LaunchIntent } from "./types";
 
 function AppShell() {
@@ -32,54 +28,61 @@ function AppShell() {
   const bootstrapSettings = useSettingsStore((s) => s.bootstrapSettings);
 
   useEffect(() => {
-    bootstrapSettings();
-    tauriInvoke<LaunchIntent | null>("take_launch_intent")
-      .then((intent) => {
-        if (!intent) return;
-        if (intent.kind === "open_archive") {
-          useUIStore.getState().setPage("explorer");
-          useExplorerStore.getState().openArchive(intent.path);
-        } else if (intent.kind === "compress") {
-          useCompressStore.getState().replacePaths(intent.sources, intent.format);
-          useUIStore.getState().setPage("compress");
-        }
-      })
-      .catch(() => {});
-  }, [bootstrapSettings]);
+    let active = true;
+    (async () => {
+      await bootstrapSettings();
+      if (!active) return;
 
-  const renderPage = () => {
-    switch (activePage) {
-      case "explorer":
-        return <ExplorerPage />;
-      case "compress":
-        return <CompressPage />;
-      case "compare":
-        return <ComparePage />;
-      case "files":
-        return <FileManagerPage />;
-      case "tasks":
-        return <TasksPage />;
-      case "benchmark":
-        return <BenchmarkPage />;
-      case "logs":
-        return <LogsPage />;
-      case "settings":
-        return <SettingsPage />;
-    }
-  };
+      const intent = await tauriInvoke<LaunchIntent | null>("take_launch_intent").catch(() => null);
+      if (!active || !intent) return;
+
+      if (intent.kind === "open_archive") {
+        useUIStore.getState().setPage("explorer");
+        useExplorerStore.getState().openArchive(intent.path);
+      } else if (intent.kind === "extract") {
+        useUIStore.getState().setPage("explorer");
+        useExplorerStore.getState().openArchive(intent.path);
+        const prefs = useSettingsStore.getState().preferences;
+        const label = basename(intent.path);
+        const taskId = useTaskStore.getState().addTask("extract", label, intent.path, "");
+        tauriInvoke("start_extract", {
+          request: {
+            path: intent.path,
+            output_dir: null,
+            overwrite_mode: prefs.default_overwrite,
+            keep_paths: true,
+            password: null,
+            filename_encoding: "auto",
+            scan_files: prefs.default_scan_files,
+            selected_entries: null,
+            smart_extract: true,
+            known_total_bytes: null,
+          },
+          taskId,
+        }).catch((err) => useUIStore.getState().addToast(String(err), "error"));
+      } else if (intent.kind === "compress") {
+        useCompressStore.getState().replacePaths(intent.sources, intent.format);
+        useUIStore.getState().setPage("compress");
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [bootstrapSettings]);
 
   return (
     <Layout>
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
           key={activePage}
-          initial={{ opacity: 0, y: 6 }}
+          initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -4 }}
-          transition={{ duration: 0.16, ease: [0.32, 0.72, 0, 1] }}
+          exit={{ opacity: 0, y: -3 }}
+          transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
           className="flex-1 min-h-0 flex flex-col overflow-hidden"
         >
-          {renderPage()}
+          {activePage === "explorer" ? <ExplorerPage /> : <CompressPage />}
         </motion.div>
       </AnimatePresence>
       <UpdateDialog />

@@ -2,26 +2,19 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
-  MagnifyingGlass,
-  FolderOpen,
-  FileArchive,
-  HardDrives,
-  ListChecks,
-  Gauge,
-  TerminalWindow,
-  GearSix,
-  Sun,
-  ShieldCheck,
   ClockCounterClockwise,
-  GitDiff,
-  SpeakerHigh,
+  FileArchive,
+  FolderOpen,
+  GearSix,
+  MagnifyingGlass,
+  ShieldCheck,
+  Sun,
 } from "@phosphor-icons/react";
 import { useUIStore } from "../state/uiStore";
 import { useExplorerStore } from "../state/explorerStore";
 import { useSettingsStore } from "../state/settingsStore";
 import { useI18n } from "../hooks/useI18n";
 import { tauriInvoke } from "../lib/tauri";
-import { isSoundEnabled, setSoundEnabled, playTick } from "../lib/tactileSound";
 import { ARCHIVE_EXTENSIONS, basename } from "../lib/format";
 import type { ThemeMode } from "../types";
 
@@ -38,6 +31,7 @@ export default function CommandPalette() {
   const isOpen = useUIStore((s) => s.commandPaletteOpen);
   const setOpen = useUIStore((s) => s.setCommandPaletteOpen);
   const setPage = useUIStore((s) => s.setPage);
+  const setSettingsOpen = useUIStore((s) => s.setSettingsOpen);
   const recentArchives = useUIStore((s) => s.recentArchives);
   const archivePath = useExplorerStore((s) => s.archivePath);
   const theme = useSettingsStore((s) => s.theme);
@@ -102,6 +96,16 @@ export default function CommandPalette() {
           ]
         : []),
       {
+        id: "act-settings",
+        label: t("Settings"),
+        hint: "Ctrl+,",
+        Icon: GearSix,
+        run: () => {
+          close();
+          setSettingsOpen(true);
+        },
+      },
+      {
         id: "act-theme",
         label: `${t("Appearance")}: ${theme === "dark" ? t("Light") : t("Dark")}`,
         Icon: Sun,
@@ -113,19 +117,8 @@ export default function CommandPalette() {
         },
       },
       {
-        id: "act-sound",
-        label: `${t("Tactile Sound Cues")}: ${isSoundEnabled() ? t("On") : t("Off")}`,
-        Icon: SpeakerHigh,
-        run: () => {
-          const next = !isSoundEnabled();
-          setSoundEnabled(next);
-          if (next) playTick();
-          close();
-        },
-      },
-      {
         id: "nav-explorer",
-        label: t("Explorer"),
+        label: t("Browse"),
         hint: "Ctrl+1",
         Icon: FolderOpen,
         run: () => {
@@ -135,7 +128,7 @@ export default function CommandPalette() {
       },
       {
         id: "nav-compress",
-        label: t("Compress"),
+        label: t("Pack"),
         hint: "Ctrl+2",
         Icon: FileArchive,
         run: () => {
@@ -143,72 +136,12 @@ export default function CommandPalette() {
           setPage("compress");
         },
       },
-      {
-        id: "nav-compare",
-        label: t("Compare Archives"),
-        hint: "Ctrl+3",
-        Icon: GitDiff,
-        run: () => {
-          close();
-          setPage("compare");
-        },
-      },
-      {
-        id: "nav-files",
-        label: t("File Manager"),
-        hint: "Ctrl+4",
-        Icon: HardDrives,
-        run: () => {
-          close();
-          setPage("files");
-        },
-      },
-      {
-        id: "nav-tasks",
-        label: t("Tasks"),
-        hint: "Ctrl+5",
-        Icon: ListChecks,
-        run: () => {
-          close();
-          setPage("tasks");
-        },
-      },
-      {
-        id: "nav-benchmark",
-        label: t("Benchmark"),
-        hint: "Ctrl+6",
-        Icon: Gauge,
-        run: () => {
-          close();
-          setPage("benchmark");
-        },
-      },
-      {
-        id: "nav-logs",
-        label: t("Logs"),
-        hint: "Ctrl+7",
-        Icon: TerminalWindow,
-        run: () => {
-          close();
-          setPage("logs");
-        },
-      },
-      {
-        id: "nav-settings",
-        label: t("Settings"),
-        hint: "Ctrl+8",
-        Icon: GearSix,
-        run: () => {
-          close();
-          setPage("settings");
-        },
-      },
     ];
 
     for (const recent of recentArchives.slice(0, 6)) {
       list.push({
         id: `recent-${recent}`,
-        label: `${basename(recent)}`,
+        label: basename(recent),
         hint: recent,
         Icon: ClockCounterClockwise,
         run: () => {
@@ -220,7 +153,7 @@ export default function CommandPalette() {
     }
 
     return list;
-  }, [t, setOpen, setPage, recentArchives, archivePath, theme, setTheme]);
+  }, [t, setOpen, setPage, setSettingsOpen, recentArchives, archivePath, theme, setTheme]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -243,9 +176,7 @@ export default function CommandPalette() {
       setSelectedIdx((i) => (filtered.length ? (i + 1) % filtered.length : 0));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setSelectedIdx((i) =>
-        filtered.length ? (i - 1 + filtered.length) % filtered.length : 0,
-      );
+      setSelectedIdx((i) => (filtered.length ? (i - 1 + filtered.length) % filtered.length : 0));
     } else if (e.key === "Enter" && filtered[selectedIdx]) {
       e.preventDefault();
       filtered[selectedIdx].run();
@@ -257,34 +188,33 @@ export default function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[4px] flex items-start justify-center pt-[14vh] px-4"
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-start justify-center pt-[14vh] px-4"
       onClick={() => setOpen(false)}
     >
       <motion.div
-        initial={{ opacity: 0, scale: 0.97, y: -8 }}
+        initial={{ opacity: 0, scale: 0.98, y: -6 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-        className="w-full max-w-lg bezel-outer rounded-[22px] shadow-modal overflow-hidden"
+        transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+        className="w-full max-w-md rounded-xl bg-base border border-line-strong shadow-modal overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
-        <div className="bezel-inner rounded-[17px] overflow-hidden">
-        <div className="flex items-center gap-3 px-4 h-12 border-b border-line-subtle">
-          <MagnifyingGlass size={16} className="text-ink-muted shrink-0" />
+        <div className="flex items-center gap-2.5 px-3.5 h-11 border-b border-line-subtle">
+          <MagnifyingGlass size={15} className="text-ink-muted shrink-0" />
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t("Search commands or recent archives...")}
-            className="flex-1 bg-transparent text-[14px] text-ink-primary placeholder:text-ink-muted focus:outline-none"
+            className="flex-1 bg-transparent text-[13px] text-ink-primary placeholder:text-ink-muted focus:outline-none"
           />
-          <span className="text-[12px] text-ink-muted tabular-nums">Esc</span>
+          <span className="text-[11px] font-mono text-ink-muted">Esc</span>
         </div>
 
-        <div className="max-h-80 overflow-y-auto py-1.5">
+        <div className="max-h-72 overflow-y-auto py-1">
           {filtered.length === 0 ? (
-            <div className="px-4 py-8 text-center text-[13px] text-ink-muted">
+            <div className="px-4 py-7 text-center text-[12.5px] text-ink-muted">
               {t("No matching commands")}
             </div>
           ) : (
@@ -297,16 +227,14 @@ export default function CommandPalette() {
                   type="button"
                   onMouseEnter={() => setSelectedIdx(idx)}
                   onClick={item.run}
-                  className={`w-[calc(100%-16px)] mx-2 rounded-xl flex items-center gap-3 px-3.5 py-2.5 text-left text-[14px] transition-colors duration-100 ${
-                    active
-                      ? "bg-accent-soft text-accent-fg font-medium"
-                      : "text-ink-primary hover:bg-hover"
+                  className={`w-[calc(100%-12px)] mx-1.5 rounded-lg flex items-center gap-2.5 px-3 py-2 text-left text-[13px] transition-colors duration-100 ${
+                    active ? "bg-accent-soft text-accent-fg font-medium" : "text-ink-primary hover:bg-hover"
                   }`}
                 >
-                  <Icon size={16} weight={active ? "fill" : "regular"} className="shrink-0" />
+                  <Icon size={15} className="shrink-0" />
                   <span className="truncate">{item.label}</span>
                   {item.hint && (
-                    <span className="ml-auto text-[12px] text-ink-muted truncate max-w-[200px] tabular-nums">
+                    <span className="ml-auto text-[11px] text-ink-muted truncate max-w-[180px] tabular-nums">
                       {item.hint}
                     </span>
                   )}
@@ -314,7 +242,6 @@ export default function CommandPalette() {
               );
             })
           )}
-        </div>
         </div>
       </motion.div>
     </div>

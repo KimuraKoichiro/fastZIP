@@ -61,6 +61,20 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn get_shell_menu_enabled() -> bool {
+    settings::load_shell_menu_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn set_shell_menu_enabled(enabled: bool) -> Result<(), String> {
+    let exe_path = env::current_exe().map_err(|e| e.to_string())?;
+    let is_zh = localization::current_locale()
+        .code
+        .eq_ignore_ascii_case("zh-CN");
+    settings::save_shell_menu_enabled(&exe_path, enabled, is_zh).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn get_auto_update_enabled() -> bool {
     settings::load_auto_update_enabled()
 }

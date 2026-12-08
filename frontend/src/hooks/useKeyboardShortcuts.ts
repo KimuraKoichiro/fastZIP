@@ -3,18 +3,6 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { ARCHIVE_EXTENSIONS } from "../lib/format";
 import { useUIStore } from "../state/uiStore";
 import { useExplorerStore } from "../state/explorerStore";
-import type { PageKey } from "../types";
-
-const PAGE_ORDER: PageKey[] = [
-  "explorer",
-  "compress",
-  "compare",
-  "files",
-  "tasks",
-  "benchmark",
-  "logs",
-  "settings",
-];
 
 export function useKeyboardShortcuts() {
   useEffect(() => {
@@ -25,6 +13,13 @@ export function useKeyboardShortcuts() {
         e.preventDefault();
         const ui = useUIStore.getState();
         ui.setCommandPaletteOpen(!ui.commandPaletteOpen);
+        return;
+      }
+
+      if (mod && e.key === ",") {
+        e.preventDefault();
+        const ui = useUIStore.getState();
+        ui.setSettingsOpen(!ui.settingsOpen);
         return;
       }
 
@@ -48,12 +43,15 @@ export function useKeyboardShortcuts() {
         return;
       }
 
-      if (mod && /^[1-8]$/.test(e.key)) {
+      if (mod && e.key === "1") {
         e.preventDefault();
-        const idx = Number(e.key) - 1;
-        if (PAGE_ORDER[idx]) {
-          useUIStore.getState().setPage(PAGE_ORDER[idx]);
-        }
+        useUIStore.getState().setPage("explorer");
+        return;
+      }
+
+      if (mod && e.key === "2") {
+        e.preventDefault();
+        useUIStore.getState().setPage("compress");
         return;
       }
 
@@ -61,6 +59,10 @@ export function useKeyboardShortcuts() {
         const ui = useUIStore.getState();
         if (ui.commandPaletteOpen) {
           ui.setCommandPaletteOpen(false);
+          return;
+        }
+        if (ui.settingsOpen) {
+          ui.setSettingsOpen(false);
           return;
         }
         const explorer = useExplorerStore.getState();

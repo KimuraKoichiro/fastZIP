@@ -16,6 +16,7 @@ interface SettingsState {
   theme: ThemeMode;
   autoUpdate: boolean;
   autoStart: boolean;
+  shellMenuEnabled: boolean;
   locales: AppLocale[];
   preferences: AppPreferences;
   systemInfo: SystemInfo | null;
@@ -28,6 +29,7 @@ interface SettingsState {
   setTheme: (theme: ThemeMode) => void;
   setAutoUpdate: (enabled: boolean) => void;
   setAutoStart: (enabled: boolean) => void;
+  setShellMenuEnabled: (enabled: boolean) => void;
   setPreferences: (prefs: AppPreferences) => void;
   refreshBackends: () => Promise<void>;
 }
@@ -37,6 +39,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   theme: "system",
   autoUpdate: true,
   autoStart: false,
+  shellMenuEnabled: false,
   locales: [],
   preferences: DEFAULT_PREFERENCES,
   systemInfo: null,
@@ -47,17 +50,27 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   bootstrapSettings: async () => {
     if (get().initialized) return;
     try {
-      const [language, theme, autoUpdate, autoStart, locales, preferences, systemInfo, backends] =
-        await Promise.all([
-          tauriInvoke<string>("get_language").catch(() => "en"),
-          tauriInvoke<string>("get_theme").catch(() => "system"),
-          tauriInvoke<boolean>("get_auto_update_enabled").catch(() => true),
-          tauriInvoke<boolean>("get_autostart_enabled").catch(() => false),
-          tauriInvoke<AppLocale[]>("get_supported_locales").catch(() => []),
-          tauriInvoke<AppPreferences>("get_app_preferences").catch(() => DEFAULT_PREFERENCES),
-          tauriInvoke<SystemInfo>("get_system_info").catch(() => null),
-          tauriInvoke<BackendStatus[]>("get_backend_statuses").catch(() => []),
-        ]);
+      const [
+        language,
+        theme,
+        autoUpdate,
+        autoStart,
+        shellMenuEnabled,
+        locales,
+        preferences,
+        systemInfo,
+        backends,
+      ] = await Promise.all([
+        tauriInvoke<string>("get_language").catch(() => "en"),
+        tauriInvoke<string>("get_theme").catch(() => "system"),
+        tauriInvoke<boolean>("get_auto_update_enabled").catch(() => true),
+        tauriInvoke<boolean>("get_autostart_enabled").catch(() => false),
+        tauriInvoke<boolean>("get_shell_menu_enabled").catch(() => false),
+        tauriInvoke<AppLocale[]>("get_supported_locales").catch(() => []),
+        tauriInvoke<AppPreferences>("get_app_preferences").catch(() => DEFAULT_PREFERENCES),
+        tauriInvoke<SystemInfo>("get_system_info").catch(() => null),
+        tauriInvoke<BackendStatus[]>("get_backend_statuses").catch(() => []),
+      ]);
 
       const normalizedTheme: ThemeMode =
         theme === "light" || theme === "dark" || theme === "system" ? theme : "system";
@@ -73,6 +86,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
         theme: normalizedTheme,
         autoUpdate,
         autoStart,
+        shellMenuEnabled,
         locales,
         preferences,
         systemInfo,
@@ -89,6 +103,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   setTheme: (theme) => set({ theme }),
   setAutoUpdate: (autoUpdate) => set({ autoUpdate }),
   setAutoStart: (autoStart) => set({ autoStart }),
+  setShellMenuEnabled: (shellMenuEnabled) => set({ shellMenuEnabled }),
   setPreferences: (preferences) => set({ preferences }),
   refreshBackends: async () => {
     const backends = await tauriInvoke<BackendStatus[]>("get_backend_statuses").catch(() => []);

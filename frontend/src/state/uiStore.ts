@@ -36,14 +36,14 @@ function saveRecentArchives(paths: string[]) {
 
 interface UIState {
   activePage: PageKey;
-  sidebarCollapsed: boolean;
+  settingsOpen: boolean;
   commandPaletteOpen: boolean;
   dragOver: boolean;
   toasts: Toast[];
   recentArchives: string[];
 
   setPage: (page: PageKey) => void;
-  toggleSidebar: () => void;
+  setSettingsOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setDragOver: (over: boolean) => void;
   addToast: (message: string, kind?: "info" | "error" | "success", action?: ToastAction) => void;
@@ -57,14 +57,14 @@ let nextToastId = 1;
 
 export const useUIStore = create<UIState>()((set) => ({
   activePage: "explorer",
-  sidebarCollapsed: false,
+  settingsOpen: false,
   commandPaletteOpen: false,
   dragOver: false,
   toasts: [],
   recentArchives: loadRecentArchives(),
 
   setPage: (activePage) => set({ activePage }),
-  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
   setDragOver: (dragOver) => set({ dragOver }),
 

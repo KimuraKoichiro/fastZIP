@@ -5,11 +5,14 @@ export default {
   theme: {
     extend: {
       colors: {
-        chassis: "var(--surface-chassis)",
-        canvas: "var(--surface-canvas)",
+        chrome: "var(--surface-chrome)",
+        base: "var(--surface-base)",
+        subtle: "var(--surface-subtle)",
         surface: "var(--surface-base)",
-        elevated: "var(--surface-elevated)",
+        canvas: "var(--surface-subtle)",
+        elevated: "var(--surface-chrome)",
         hover: "var(--surface-hover)",
+        active: "var(--surface-active)",
         line: {
           subtle: "var(--border-subtle)",
           strong: "var(--border-strong)",
@@ -28,7 +31,10 @@ export default {
       },
       fontFamily: {
         sans: [
-          "'Bricolage Grotesque Variable'",
+          "'Segoe UI Variable'",
+          "'Segoe UI'",
+          "-apple-system",
+          "BlinkMacSystemFont",
           "'PingFang SC'",
           "'HarmonyOS Sans SC'",
           "'Microsoft YaHei UI'",
@@ -36,7 +42,10 @@ export default {
           "sans-serif",
         ],
         display: [
-          "'Bricolage Grotesque Variable'",
+          "'Segoe UI Variable'",
+          "'Segoe UI'",
+          "-apple-system",
+          "BlinkMacSystemFont",
           "'PingFang SC'",
           "'HarmonyOS Sans SC'",
           "'Microsoft YaHei UI'",
@@ -53,10 +62,10 @@ export default {
         ],
       },
       boxShadow: {
-        sheet: "0 2px 6px rgba(0, 0, 0, 0.04), 0 18px 44px -16px rgba(0, 0, 0, 0.16)",
-        card: "0 1px 2px rgba(0, 0, 0, 0.05), 0 8px 20px -8px rgba(0, 0, 0, 0.12)",
-        modal: "0 24px 64px -14px rgba(0, 0, 0, 0.42)",
-        "glow-accent": "0 0 28px -6px var(--accent-soft)",
+        xs: "0 1px 2px rgba(0, 0, 0, 0.05)",
+        sm: "0 2px 6px rgba(0, 0, 0, 0.06)",
+        popover: "0 10px 28px -6px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--border-subtle)",
+        modal: "0 20px 50px -12px rgba(0, 0, 0, 0.28)",
       },
     },
   },

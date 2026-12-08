@@ -5,7 +5,7 @@ import { useCompressStore } from "../state/compressStore";
 import { useUIStore } from "../state/uiStore";
 import { useI18n } from "../hooks/useI18n";
 import { tauriInvoke } from "../lib/tauri";
-import { formatBytes, formatLabel } from "../lib/format";
+import { formatBytes, formatLabel, formatRatio } from "../lib/format";
 
 export default function StatusBar() {
   const { t } = useI18n();
@@ -26,8 +26,8 @@ export default function StatusBar() {
   };
 
   return (
-    <footer className="relative z-10 h-7 bg-canvas/65 border-t border-line-subtle px-4 flex items-center justify-between text-[12px] text-ink-muted shrink-0">
-      <div className="flex items-center gap-4 min-w-0 tabular-nums">
+    <footer className="relative z-10 h-[26px] bg-chrome border-t border-line-subtle px-3.5 flex items-center justify-between text-[11.5px] text-ink-muted shrink-0">
+      <div className="flex items-center gap-3 min-w-0 tabular-nums">
         {activePage === "explorer" && inspection && treeIndex ? (
           <>
             <span className="font-medium text-ink-secondary">
@@ -36,7 +36,15 @@ export default function StatusBar() {
             <span>
               {treeIndex.totalFiles} {t("Files")}
             </span>
-            <span>{formatBytes(treeIndex.totalUncompressed)}</span>
+            <span>
+              {formatBytes(treeIndex.totalUncompressed)}
+              {treeIndex.totalCompressed > 0 && treeIndex.totalUncompressed > 0
+                ? ` → ${formatBytes(treeIndex.totalCompressed)} (${formatRatio(
+                    treeIndex.totalCompressed,
+                    treeIndex.totalUncompressed,
+                  )})`
+                : ""}
+            </span>
             {selectedPaths.size > 0 && (
               <span className="text-accent-fg font-medium">
                 {selectedPaths.size} {t("selected")}
@@ -45,7 +53,7 @@ export default function StatusBar() {
           </>
         ) : activePage === "compress" && sources.length > 0 ? (
           <>
-            <span className="text-ink-secondary">
+            <span className="text-ink-secondary font-medium">
               {sources.length} {t("staged")}
             </span>
             <span>{formatBytes(sources.reduce((acc, s) => acc + s.size, 0))}</span>
@@ -55,18 +63,15 @@ export default function StatusBar() {
         )}
       </div>
 
-      <div className="flex items-center gap-4 shrink-0 tabular-nums">
-        {systemInfo?.amsi_available && (
-          <span className="hidden md:inline text-ink-muted">AMSI</span>
-        )}
+      <div className="flex items-center gap-3.5 shrink-0 tabular-nums">
         {systemInfo && (
           <span className="hidden sm:inline text-ink-muted">
             {systemInfo.cpu_count} {t("threads")}
           </span>
         )}
         {locales.length > 0 && (
-          <span className="relative inline-flex items-center gap-1.5 cursor-pointer text-ink-secondary hover:text-ink-primary transition-colors duration-150">
-            <Globe size={13} />
+          <span className="relative inline-flex items-center gap-1 cursor-pointer text-ink-secondary hover:text-ink-primary transition-colors duration-100">
+            <Globe size={12} />
             <span>
               {(() => {
                 const activeLoc = locales.find((l) => l.code === language);
@@ -81,7 +86,7 @@ export default function StatusBar() {
               className="absolute inset-0 opacity-0 cursor-pointer"
             >
               {locales.map((loc) => (
-                <option key={loc.code} value={loc.code} className="bg-surface text-ink-primary">
+                <option key={loc.code} value={loc.code} className="bg-base text-ink-primary">
                   {loc.code === "zh-CN" ? loc.name_zh : loc.name_en}
                 </option>
               ))}

@@ -319,3 +319,33 @@ Code	代码
 Media	媒体
 Data	数据
 Archives	归档包
+Pack	打包
+Drop an archive to browse, or files to pack	拖入压缩包直接浏览，或拖入文件开始打包
+Select Files to Pack	选择文件打包
+More Actions	更多操作
+Extracting	正在解压
+Compressing	正在压缩
+Working...	处理中...
+Calculating...	正在计算...
+More formats	更多格式
+Archive Formats	归档格式
+Single File	单文件压缩
+Advanced Options	高级选项
+ZIP Method	ZIP 算法
+Split Volume Size	分卷大小
+Save	保存
+Invalid split volume size	无效的分卷大小
+Windows Context Menu	Windows 右键菜单集成
+Add Smart Extract and Compress actions to Windows Explorer right-click menu.	在资源管理器右键菜单中加入“智能解压”与“用 FastZIP 压缩”
+Windows context menu registered	已开启 Windows 右键菜单集成
+Windows context menu removed	已关闭 Windows 右键菜单集成
+Autostart enabled	已开启开机自启动
+Autostart disabled	已关闭开机自启动
+Language updated	界面语言已更新
+Check Now	检查更新
+Clear Selection	取消选择
+Completed	已完成
+Failed	失败
+Open Folder	打开目录
+Saved	已保存
+Selected	已选择

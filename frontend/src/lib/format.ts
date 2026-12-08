@@ -175,7 +175,9 @@ export function formatSupportsThreads(fmt: CompressionFormat): boolean {
     fmt === "tar_xz" ||
     fmt === "xz" ||
     fmt === "zst" ||
-    fmt === "tar_zst"
+    fmt === "tar_zst" ||
+    fmt === "lz4" ||
+    fmt === "tar_lz4"
   );
 }
 

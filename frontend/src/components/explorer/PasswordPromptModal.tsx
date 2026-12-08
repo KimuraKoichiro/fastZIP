@@ -32,24 +32,23 @@ export default function PasswordPromptModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[4px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4"
       onClick={onCancel}
     >
       <motion.form
-        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        initial={{ opacity: 0, scale: 0.97, y: 8 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
         onSubmit={submit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-sm bezel-outer rounded-[24px] shadow-modal"
+        className="w-full max-w-sm rounded-xl bg-base border border-line-strong shadow-modal p-5 space-y-4"
       >
-        <div className="bezel-inner rounded-[19px] p-6 space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <LockKey size={18} weight="duotone" className="text-amber-600 dark:text-amber-400 shrink-0" />
             <div className="min-w-0">
-              <h3 className="text-[16px] font-semibold text-ink-primary">{t("Password Required")}</h3>
-              <p className="text-[13px] text-ink-secondary truncate" title={archivePath}>
+              <h3 className="text-[15px] font-semibold text-ink-primary">{t("Password Required")}</h3>
+              <p className="text-[12.5px] text-ink-secondary truncate" title={archivePath}>
                 {basename(archivePath)}
               </p>
             </div>
@@ -57,14 +56,14 @@ export default function PasswordPromptModal({
           <button
             type="button"
             onClick={onCancel}
-            className="text-ink-muted hover:text-ink-primary p-1 rounded"
+            className="text-ink-muted hover:text-ink-primary p-1 rounded-md hover:bg-hover"
           >
             <X size={15} weight="bold" />
           </button>
         </div>
 
         <div>
-          <label className="block text-[13px] font-medium text-ink-secondary mb-1.5">
+          <label className="block text-[12.5px] font-medium text-ink-secondary mb-1.5">
             {t("Enter archive password")}
           </label>
           <div className="relative">
@@ -74,35 +73,34 @@ export default function PasswordPromptModal({
               value={value}
               onChange={(e) => setValue(e.target.value)}
               placeholder={t("Enter archive password")}
-              className="w-full pl-3 pr-9 py-2 rounded-lg bg-elevated border border-line-subtle text-[14px] text-ink-primary focus:outline-none focus:border-accent"
+              className="w-full pl-3 pr-9 py-1.5 rounded-lg bg-subtle border border-line-subtle text-[13px] text-ink-primary focus:outline-none focus:border-accent"
             />
             <button
               type="button"
               onClick={() => setShow((v) => !v)}
               className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
             >
-              {show ? <EyeSlash size={15} /> : <Eye size={15} />}
+              {show ? <EyeSlash size={14} /> : <Eye size={14} />}
             </button>
           </div>
-          {error && <p className="mt-2 text-[13px] text-red-500">{error}</p>}
+          {error && <p className="mt-2 text-[12.5px] text-red-500">{error}</p>}
         </div>
 
-        <div className="flex justify-end gap-2.5 pt-2">
+        <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 rounded-full bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-secondary hover:text-ink-primary transition-colors duration-150"
+            className="px-3.5 py-1.5 rounded-lg bg-subtle hover:bg-hover border border-line-subtle text-[12.5px] font-medium text-ink-secondary hover:text-ink-primary transition-colors duration-100"
           >
             {t("Cancel")}
           </button>
           <button
             type="submit"
             disabled={!value}
-            className="px-5 py-2 rounded-full bg-accent hover:bg-accent-hover text-white text-[13px] font-semibold shadow-glow-accent disabled:opacity-50 disabled:shadow-none transition-colors duration-150 active:scale-[0.98]"
+            className="px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-[12.5px] font-medium disabled:opacity-50 transition-colors duration-100"
           >
             {t("Unlock")}
           </button>
-        </div>
         </div>
       </motion.form>
     </div>
