@@ -57,11 +57,11 @@ export default function TaskPill() {
                 <div className="h-1.5 w-full rounded-full bg-hover overflow-hidden">
                   {pct !== null ? (
                     <div
-                      className="h-full bg-gradient-to-r from-accent to-accent-light rounded-full transition-[width] duration-150"
+                      className="h-full bg-gradient-to-r from-[#00D6B9] via-[#12B8F5] to-[#3370FF] rounded-full transition-[width] duration-150"
                       style={{ width: `${Math.max(4, pct)}%` }}
                     />
                   ) : (
-                    <div className="h-full w-2/5 bg-gradient-to-r from-accent to-accent-light rounded-full animate-pulse" />
+                    <div className="h-full w-2/5 bg-gradient-to-r from-[#00D6B9] via-[#12B8F5] to-[#3370FF] rounded-full animate-pulse" />
                   )}
                 </div>
 

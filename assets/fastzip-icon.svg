@@ -1,75 +1,69 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
   <defs>
-    <!-- Deep Pine-Ink Squircle Backdrop -->
-    <linearGradient id="bg-pine" x1="72" y1="36" x2="440" y2="476" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#172d25" />
-      <stop offset="100%" stop-color="#0b1612" />
+    <linearGradient id="crest-mint" x1="120" y1="88" x2="398" y2="300" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5CF7C5" />
+      <stop offset="50%" stop-color="#00D6B9" />
+      <stop offset="100%" stop-color="#14BDF8" />
     </linearGradient>
 
-    <!-- Top-Center Soft Emerald Ambient Glow -->
-    <radialGradient id="top-glow" cx="256" cy="110" r="240" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#24b483" stop-opacity="0.18" />
-      <stop offset="100%" stop-color="#24b483" stop-opacity="0" />
-    </radialGradient>
-
-    <!-- Inner Specular Hairline Border -->
-    <linearGradient id="rim-highlight" x1="120" y1="26" x2="392" y2="486" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#9be7c7" stop-opacity="0.28" />
-      <stop offset="50%" stop-color="#4fd1a5" stop-opacity="0.08" />
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04" />
+    <linearGradient id="head-fold" x1="110" y1="90" x2="265" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#62FAD0" />
+      <stop offset="100%" stop-color="#00C4B8" />
     </linearGradient>
 
-    <!-- Upper Viridian Canopy Gradients -->
-    <linearGradient id="crown-top" x1="150" y1="108" x2="356" y2="238" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#34d399" />
-      <stop offset="100%" stop-color="#0f6b50" />
-    </linearGradient>
-    <linearGradient id="crown-left" x1="126" y1="172" x2="256" y2="270" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#127d5d" />
-      <stop offset="100%" stop-color="#0c5a42" />
-    </linearGradient>
-    <linearGradient id="crown-right" x1="256" y1="246" x2="386" y2="172" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#094935" />
-      <stop offset="100%" stop-color="#073828" />
+    <linearGradient id="inner-coil" x1="168" y1="180" x2="352" y2="390" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2CE6CF" />
+      <stop offset="48%" stop-color="#18BDFB" />
+      <stop offset="100%" stop-color="#2968F5" />
     </linearGradient>
 
-    <!-- Lower Mineral Paper & Cool Sage Stone Gradients -->
-    <linearGradient id="body-left" x1="126" y1="228" x2="248" y2="404" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f8fbf9" />
-      <stop offset="100%" stop-color="#dbe6df" />
-    </linearGradient>
-    <linearGradient id="body-right" x1="264" y1="291" x2="386" y2="343" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#b8cfc3" />
-      <stop offset="100%" stop-color="#7e9f90" />
+    <linearGradient id="core-sapphire" x1="196" y1="205" x2="376" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2F89FF" />
+      <stop offset="55%" stop-color="#225BE0" />
+      <stop offset="100%" stop-color="#0D39A8" />
     </linearGradient>
 
-    <clipPath id="crown-clip">
-      <polygon points="256,98 386,172 256,246 126,172" />
-    </clipPath>
+    <linearGradient id="outer-tail" x1="395" y1="210" x2="225" y2="462" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#17C2FA" />
+      <stop offset="55%" stop-color="#2A6EF7" />
+      <stop offset="100%" stop-color="#0C36A3" />
+    </linearGradient>
   </defs>
 
-  <!-- Squircle Container -->
-  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg-pine)" />
-  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#top-glow)" />
-  <rect x="26" y="26" width="460" height="460" rx="106" stroke="url(#rim-highlight)" stroke-width="2.5" />
+  <!-- Outer bottom-right sapphire tail sweep -->
+  <path
+    d="M356 184C410 232 414 326 360 394C316 448 252 466 202 456C268 446 326 404 354 342C382 284 376 220 338 178Z"
+    fill="url(#outer-tail)"
+  />
 
-  <!-- Lower Mineral Paper & Cool Sage Archival Monolith -->
-  <polygon points="126,222 248,291 248,412 126,343" fill="url(#body-left)" />
-  <polygon points="264,291 386,222 386,343 264,412" fill="url(#body-right)" />
+  <!-- Upper mint-to-cyan sweeping dragon spine -->
+  <path
+    d="M214 132C282 106 364 138 398 210C418 256 410 316 380 360C396 310 392 252 358 206C324 160 260 142 202 162Z"
+    fill="url(#crest-mint)"
+  />
 
-  <!-- Subtle Engraved Archival Index Lines on Left Lit Facet -->
-  <line x1="152" y1="266" x2="214" y2="301" stroke="#0f6b50" stroke-opacity="0.32" stroke-width="6" stroke-linecap="round" />
-  <line x1="152" y1="296" x2="196" y2="321" stroke="#0f6b50" stroke-opacity="0.32" stroke-width="6" stroke-linecap="round" />
+  <!-- Deep sapphire central coil wrapping clockwise -->
+  <path
+    d="M150 264C144 334 196 392 264 390C336 388 384 328 372 258C362 200 312 164 256 168C298 178 332 214 334 264C336 314 300 350 256 346C212 342 186 306 190 264C194 234 218 212 248 210C202 202 154 222 150 264Z"
+    fill="url(#core-sapphire)"
+  />
 
-  <!-- Precision Viridian Spine Clasp down the Center Cleft -->
-  <line x1="256" y1="298" x2="256" y2="396" stroke="#38d9a3" stroke-width="6" stroke-linecap="round" />
+  <!-- Electric cyan / teal inner sweeping spiral vortex -->
+  <path
+    d="M254 186C206 188 170 228 174 282C178 334 222 368 272 360C312 354 336 316 328 276C320 238 286 220 252 228C220 236 208 268 220 294C230 316 258 320 276 304C290 292 288 268 272 260C258 254 244 264 244 276C234 264 238 244 258 238C282 230 306 254 300 284C292 318 254 336 222 320C190 304 186 262 204 230C218 204 238 192 254 186Z"
+    fill="url(#inner-coil)"
+  />
 
-  <!-- Upper Viridian Canopy Lid -->
-  <polygon points="126,172 256,246 256,270 126,196" fill="url(#crown-left)" />
-  <polygon points="256,246 386,172 386,196 256,270" fill="url(#crown-right)" />
-  <polygon points="256,98 386,172 256,246 126,172" fill="url(#crown-top)" />
+  <!-- Sculpted Lark-origami Eastern Dragon head & twin horns -->
+  <path
+    d="M124 202C118 191 124 180 138 173L176 141L234 72L223 113L267 70L244 120C234 142 216 156 195 162L216 176L185 192C171 198 154 212 138 212C130 212 126 208 124 202Z"
+    fill="url(#head-fold)"
+  />
 
-  <!-- Crisp Corner Highlight Ridge & Kinetic Diagonal Inlay Groove -->
-  <polyline points="126,172 256,98 386,172" stroke="#9ef0d0" stroke-opacity="0.45" stroke-width="2" stroke-linejoin="round" />
-  <line x1="186" y1="133" x2="326" y2="213" stroke="#d8fff0" stroke-opacity="0.72" stroke-width="6" clip-path="url(#crown-clip)" />
+  <!-- Soft snout facet highlight -->
+  <path
+    d="M132 188L176 150L212 136L188 160L146 196C136 198 130 193 132 188Z"
+    fill="#A6FDE4"
+    fill-opacity="0.5"
+  />
 </svg>

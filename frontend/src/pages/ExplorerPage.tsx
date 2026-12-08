@@ -913,7 +913,7 @@ export default function ExplorerPage() {
                             {ratioNum !== null && (
                               <span className="hidden sm:inline-block w-7 h-1 rounded-full bg-hover overflow-hidden">
                                 <span
-                                  className="block h-full bg-gradient-to-r from-accent to-accent-light rounded-full"
+                                  className="block h-full bg-gradient-to-r from-[#00D6B9] via-[#12B8F5] to-[#3370FF] rounded-full"
                                   style={{ width: `${Math.max(10, ratioNum)}%` }}
                                 />
                               </span>

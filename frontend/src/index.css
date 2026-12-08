@@ -13,11 +13,12 @@ html.light {
   --border-subtle: rgba(15, 23, 42, 0.075);
   --border-strong: rgba(15, 23, 42, 0.14);
   --specular-top: rgba(255, 255, 255, 0.92);
-  --accent: #4f5ae6;
-  --accent-hover: #414bd4;
-  --accent-light: #6b75f5;
-  --accent-soft: rgba(79, 90, 230, 0.09);
-  --accent-fg: #434dd6;
+  --accent: #2968f5;
+  --accent-hover: #1d56df;
+  --accent-light: #4d8bff;
+  --accent-soft: rgba(41, 104, 245, 0.09);
+  --accent-fg: #1f5ae0;
+  --brand-teal: #00d6b9;
   --text-primary: #12131a;
   --text-secondary: #4e5263;
   --text-muted: #85899b;
@@ -35,11 +36,12 @@ html.dark {
   --border-subtle: rgba(255, 255, 255, 0.075);
   --border-strong: rgba(255, 255, 255, 0.15);
   --specular-top: rgba(255, 255, 255, 0.09);
-  --accent: #636ef2;
-  --accent-hover: #545fe6;
-  --accent-light: #7c86ff;
-  --accent-soft: rgba(99, 110, 242, 0.15);
-  --accent-fg: #8d96ff;
+  --accent: #3b7bff;
+  --accent-hover: #2968f5;
+  --accent-light: #649cff;
+  --accent-soft: rgba(59, 123, 255, 0.16);
+  --accent-fg: #6ea5ff;
+  --brand-teal: #1ce6c4;
   --text-primary: #f3f4f8;
   --text-secondary: #a0a4b8;
   --text-muted: #696e82;
@@ -82,19 +84,15 @@ html.dark {
 
 .app-shell-bg {
   background-color: var(--surface-shell);
-  background-image: radial-gradient(
-    ellipse 72% 45% at 50% 0%,
-    rgba(99, 110, 242, 0.08) 0%,
-    transparent 70%
-  );
+  background-image:
+    radial-gradient(ellipse 55% 42% at 38% 0%, rgba(0, 214, 185, 0.055) 0%, transparent 68%),
+    radial-gradient(ellipse 65% 45% at 62% 0%, rgba(41, 104, 245, 0.075) 0%, transparent 70%);
 }
 
 html.dark .app-shell-bg {
-  background-image: radial-gradient(
-    ellipse 72% 45% at 50% 0%,
-    rgba(99, 110, 242, 0.14) 0%,
-    transparent 70%
-  );
+  background-image:
+    radial-gradient(ellipse 55% 42% at 38% 0%, rgba(0, 214, 185, 0.09) 0%, transparent 68%),
+    radial-gradient(ellipse 65% 45% at 62% 0%, rgba(59, 123, 255, 0.13) 0%, transparent 70%);
 }
 
 .workspace-sheet {
@@ -160,7 +158,7 @@ html.dark .drop-vessel-halo {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.25),
     0 1px 2px rgba(15, 23, 42, 0.12),
-    0 6px 16px -6px rgba(79, 90, 230, 0.45);
+    0 6px 16px -6px rgba(41, 104, 245, 0.42);
   transition:
     filter 140ms var(--ease-native),
     transform 120ms var(--ease-native),
@@ -173,7 +171,7 @@ html.dark .drop-vessel-halo {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.3),
     0 2px 4px rgba(15, 23, 42, 0.15),
-    0 8px 20px -6px rgba(79, 90, 230, 0.55);
+    0 8px 20px -6px rgba(41, 104, 245, 0.54);
 }
 
 .btn-primary:active:not(:disabled) {
