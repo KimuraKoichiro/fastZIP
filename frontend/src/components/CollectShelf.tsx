@@ -27,7 +27,7 @@ export default function CollectShelf() {
       aria-label={t("Collect Shelf")}
       className="fixed bottom-9 left-1/2 -translate-x-1/2 z-30 max-w-[92vw]"
     >
-      <div className="flex items-center gap-2.5 pl-3.5 pr-2 py-1.5 rounded-xl bg-surface/95 backdrop-blur-md border border-line-strong shadow-modal">
+      <div className="flex items-center gap-2.5 pl-4 pr-2 py-1.5 rounded-full bg-surface/95 backdrop-blur-md border border-line-strong shadow-modal">
         <div className="flex items-center gap-2 text-[13px] font-medium text-ink-primary shrink-0">
           <Stack size={15} weight="duotone" className="text-accent-fg" />
           <span className="tabular-nums">
@@ -42,7 +42,7 @@ export default function CollectShelf() {
           {visible.map((item) => (
             <span
               key={item.path}
-              className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-md bg-elevated border border-line-subtle text-[12px] text-ink-secondary max-w-[115px]"
+              className="inline-flex items-center gap-1 pl-2.5 pr-1 py-0.5 rounded-full bg-elevated border border-line-subtle text-[12px] text-ink-secondary max-w-[115px]"
               title={item.path}
             >
               <span className="truncate">{item.name}</span>
@@ -73,7 +73,7 @@ export default function CollectShelf() {
               playTick();
               setPage("compress");
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white text-[12.5px] font-semibold transition-colors duration-150 active:scale-[0.98]"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full bg-accent hover:bg-accent-hover text-white text-[12.5px] font-semibold shadow-glow-accent transition-colors duration-150 active:scale-[0.98]"
           >
             <span>{t("Pack Shelf")}</span>
             <ArrowRight size={13} weight="bold" />
@@ -86,7 +86,7 @@ export default function CollectShelf() {
             }}
             title={t("Clear All")}
             aria-label={t("Clear All")}
-            className="p-1.5 rounded-lg text-ink-muted hover:text-red-500 hover:bg-elevated transition-colors duration-150"
+            className="p-1.5 rounded-full text-ink-muted hover:text-red-500 hover:bg-elevated transition-colors duration-150"
           >
             <Trash size={13} />
           </button>

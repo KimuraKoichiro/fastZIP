@@ -26,7 +26,7 @@ export default function StatusBar() {
   };
 
   return (
-    <footer className="relative z-10 h-7 bg-transparent px-4 flex items-center justify-between text-[12px] text-ink-muted shrink-0">
+    <footer className="relative z-10 h-7 bg-canvas/65 border-t border-line-subtle px-4 flex items-center justify-between text-[12px] text-ink-muted shrink-0">
       <div className="flex items-center gap-4 min-w-0 tabular-nums">
         {activePage === "explorer" && inspection && treeIndex ? (
           <>

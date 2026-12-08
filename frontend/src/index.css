@@ -4,7 +4,7 @@
 
 :root,
 html.light {
-  --surface-chassis: #eceff4;
+  --surface-chassis: #ffffff;
   --surface-canvas: #f5f7fa;
   --surface-base: #ffffff;
   --surface-elevated: #f2f5f9;
@@ -24,7 +24,7 @@ html.light {
 }
 
 html.dark {
-  --surface-chassis: #090b0f;
+  --surface-chassis: #13161d;
   --surface-canvas: #0e1016;
   --surface-base: #13161d;
   --surface-elevated: #1a1e28;
@@ -49,7 +49,7 @@ html.dark {
   #root {
     height: 100%;
     overflow: hidden;
-    background-color: var(--surface-chassis);
+    background-color: var(--surface-base);
     color: var(--text-primary);
     font-family:
       "Bricolage Grotesque Variable",

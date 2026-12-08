@@ -94,7 +94,7 @@ export default function TitleBar() {
     <header
       data-tauri-drag-region
       onDoubleClick={toggleMaximize}
-      className="relative z-10 h-[52px] bg-transparent grid grid-cols-[1fr_auto_1fr] items-center gap-3 px-4 select-none shrink-0"
+      className="relative z-10 h-[48px] bg-surface border-b border-line-subtle grid grid-cols-[1fr_auto_1fr] items-center gap-3 pl-4 pr-0 select-none shrink-0"
     >
       {/* Left: Architectural Mark + Active Archive Pill */}
       <div className="flex items-center gap-2.5 min-w-0">
@@ -109,7 +109,7 @@ export default function TitleBar() {
           <div
             data-tauri-drag-region="false"
             onDoubleClick={(e) => e.stopPropagation()}
-            className="hidden lg:inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full bg-surface/85 border border-line-subtle text-[12px] text-ink-secondary min-w-0 max-w-[220px]"
+            className="hidden lg:inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full bg-elevated border border-line-subtle text-[12px] text-ink-secondary min-w-0 max-w-[220px]"
           >
             <span className="truncate font-medium text-ink-primary" title={archivePath}>
               {basename(archivePath)}
@@ -127,12 +127,12 @@ export default function TitleBar() {
         )}
       </div>
 
-      {/* Center: Floating Glass Segmented Island with Spring Active Pill */}
+      {/* Center: Integrated Segmented Navigation Pill */}
       <nav
         aria-label="Primary navigation"
         onDoubleClick={(e) => e.stopPropagation()}
         data-tauri-drag-region="false"
-        className="flex items-center p-1 rounded-full bg-surface/85 border border-line-subtle shadow-card shrink-0"
+        className="flex items-center p-0.5 rounded-full bg-elevated border border-line-subtle shrink-0"
       >
         {NAV_ITEMS.map(({ key, labelKey }) => {
           const active = activePage === key;
@@ -144,9 +144,9 @@ export default function TitleBar() {
                 if (!active) playTick();
                 setPage(key);
               }}
-              className={`relative px-3.5 py-1.5 rounded-full inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 ${
+              className={`relative px-3.5 py-1 rounded-full inline-flex items-center gap-1.5 text-[13px] whitespace-nowrap transition-colors duration-150 ${
                 active
-                  ? "font-semibold text-ink-primary"
+                  ? "font-semibold text-accent-fg"
                   : "font-medium text-ink-secondary hover:text-ink-primary"
               }`}
             >
@@ -154,7 +154,7 @@ export default function TitleBar() {
                 <motion.span
                   layoutId="fastzip-nav-pill"
                   transition={{ type: "spring", stiffness: 460, damping: 34 }}
-                  className="absolute inset-0 rounded-full bg-elevated border border-line-strong shadow-sm"
+                  className="absolute inset-0 rounded-full bg-surface border border-line-subtle shadow-sm"
                 />
               )}
               <span className="relative z-10">{t(labelKey)}</span>
@@ -171,152 +171,156 @@ export default function TitleBar() {
 
       {/* Right: Command Pill, Live Task Ring, Utility Icons & Window Controls */}
       <div
-        className="flex items-center justify-self-end gap-1 shrink-0"
+        className="flex items-center justify-self-end h-full shrink-0"
         onDoubleClick={(e) => e.stopPropagation()}
         data-tauri-drag-region="false"
       >
-        <button
-          type="button"
-          onClick={() => {
-            playTick();
-            setCommandPaletteOpen(true);
-          }}
-          title={`${t("Command Palette")} (Ctrl+K)`}
-          className="hidden md:inline-flex items-center gap-1.5 px-2.5 h-7 rounded-full bg-surface/80 hover:bg-elevated border border-line-subtle text-[12px] text-ink-secondary hover:text-ink-primary transition-colors duration-150 mr-1"
-        >
-          <MagnifyingGlass size={13} />
-          <span className="text-ink-muted tabular-nums font-mono text-[11px]">Ctrl+K</span>
-        </button>
+        <div className="flex items-center gap-1 pr-2">
+          <button
+            type="button"
+            onClick={() => {
+              playTick();
+              setCommandPaletteOpen(true);
+            }}
+            title={`${t("Command Palette")} (Ctrl+K)`}
+            className="hidden md:inline-flex items-center gap-1.5 px-2.5 h-7 rounded-full bg-elevated hover:bg-hover border border-line-subtle text-[12px] text-ink-secondary hover:text-ink-primary transition-colors duration-150 mr-1"
+          >
+            <MagnifyingGlass size={13} />
+            <span className="text-ink-muted tabular-nums font-mono text-[11px]">Ctrl+K</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            playTick();
-            setPage("tasks");
-          }}
-          title={`${t("Tasks")} (Ctrl+5)`}
-          aria-label={t("Tasks")}
-          className={`relative h-8 rounded-full flex items-center justify-center gap-1.5 transition-colors duration-150 ${
-            runningTasks.length > 0 ? "px-2.5" : "w-8"
-          } ${
-            activePage === "tasks"
-              ? "bg-accent-soft text-accent-fg border border-accent/30"
-              : "text-ink-secondary hover:text-ink-primary hover:bg-surface/80"
-          }`}
-        >
-          {runningTasks.length > 0 ? (
-            <>
-              <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
-                <circle
-                  cx="10"
-                  cy="10"
-                  r="7"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeOpacity="0.2"
-                  strokeWidth="2.2"
-                />
-                <circle
-                  cx="10"
-                  cy="10"
-                  r="7"
-                  fill="none"
-                  stroke="var(--accent)"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeDasharray={43.98}
-                  strokeDashoffset={43.98 * (1 - runningProgress / 100)}
-                  transform="rotate(-90 10 10)"
-                />
-              </svg>
-              <span className="text-[12px] font-semibold text-accent-fg tabular-nums">
-                {runningTasks.length}
-              </span>
-            </>
-          ) : (
-            <ListChecks size={16} weight={activePage === "tasks" ? "fill" : "regular"} />
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              playTick();
+              setPage("tasks");
+            }}
+            title={`${t("Tasks")} (Ctrl+5)`}
+            aria-label={t("Tasks")}
+            className={`relative h-8 rounded-full flex items-center justify-center gap-1.5 transition-colors duration-150 ${
+              runningTasks.length > 0 ? "px-2.5" : "w-8"
+            } ${
+              activePage === "tasks"
+                ? "bg-accent-soft text-accent-fg border border-accent/30"
+                : "text-ink-secondary hover:text-ink-primary hover:bg-elevated"
+            }`}
+          >
+            {runningTasks.length > 0 ? (
+              <>
+                <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
+                  <circle
+                    cx="10"
+                    cy="10"
+                    r="7"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeOpacity="0.2"
+                    strokeWidth="2.2"
+                  />
+                  <circle
+                    cx="10"
+                    cy="10"
+                    r="7"
+                    fill="none"
+                    stroke="var(--accent)"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeDasharray={43.98}
+                    strokeDashoffset={43.98 * (1 - runningProgress / 100)}
+                    transform="rotate(-90 10 10)"
+                  />
+                </svg>
+                <span className="text-[12px] font-semibold text-accent-fg tabular-nums">
+                  {runningTasks.length}
+                </span>
+              </>
+            ) : (
+              <ListChecks size={16} weight={activePage === "tasks" ? "fill" : "regular"} />
+            )}
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            playTick();
-            setPage("logs");
-          }}
-          title={`${t("Logs")} (Ctrl+7)`}
-          aria-label={t("Logs")}
-          className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors duration-150 ${
-            activePage === "logs"
-              ? "bg-accent-soft text-accent-fg"
-              : "text-ink-secondary hover:text-ink-primary hover:bg-surface/80"
-          }`}
-        >
-          <TerminalWindow size={16} weight={activePage === "logs" ? "fill" : "regular"} />
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              playTick();
+              setPage("logs");
+            }}
+            title={`${t("Logs")} (Ctrl+7)`}
+            aria-label={t("Logs")}
+            className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors duration-150 ${
+              activePage === "logs"
+                ? "bg-accent-soft text-accent-fg"
+                : "text-ink-secondary hover:text-ink-primary hover:bg-elevated"
+            }`}
+          >
+            <TerminalWindow size={16} weight={activePage === "logs" ? "fill" : "regular"} />
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            playTick();
-            setPage("settings");
-          }}
-          title={`${t("Settings")} (Ctrl+8)`}
-          aria-label={t("Settings")}
-          className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors duration-150 ${
-            activePage === "settings"
-              ? "bg-accent-soft text-accent-fg"
-              : "text-ink-secondary hover:text-ink-primary hover:bg-surface/80"
-          }`}
-        >
-          <GearSix size={16} weight={activePage === "settings" ? "fill" : "regular"} />
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              playTick();
+              setPage("settings");
+            }}
+            title={`${t("Settings")} (Ctrl+8)`}
+            aria-label={t("Settings")}
+            className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors duration-150 ${
+              activePage === "settings"
+                ? "bg-accent-soft text-accent-fg"
+                : "text-ink-secondary hover:text-ink-primary hover:bg-elevated"
+            }`}
+          >
+            <GearSix size={16} weight={activePage === "settings" ? "fill" : "regular"} />
+          </button>
 
-        <button
-          type="button"
-          onClick={cycleTheme}
-          title={`${t("Appearance")}: ${theme}`}
-          aria-label={t("Appearance")}
-          className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface/80 transition-colors duration-150"
-        >
-          {theme === "dark" ? (
-            <Moon size={16} weight="regular" />
-          ) : theme === "light" ? (
-            <Sun size={16} weight="regular" />
-          ) : (
-            <Desktop size={16} weight="regular" />
-          )}
-        </button>
+          <button
+            type="button"
+            onClick={cycleTheme}
+            title={`${t("Appearance")}: ${theme}`}
+            aria-label={t("Appearance")}
+            className="w-8 h-8 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-elevated transition-colors duration-150"
+          >
+            {theme === "dark" ? (
+              <Moon size={16} weight="regular" />
+            ) : theme === "light" ? (
+              <Sun size={16} weight="regular" />
+            ) : (
+              <Desktop size={16} weight="regular" />
+            )}
+          </button>
+        </div>
 
-        <div className="w-px h-4 bg-line-subtle mx-1" />
+        <div className="w-px h-4 bg-line-subtle" />
 
-        <button
-          type="button"
-          onClick={() => win.minimize().catch(() => {})}
-          title={t("Minimize")}
-          aria-label={t("Minimize")}
-          className="w-7 h-7 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface/80 transition-colors duration-150"
-        >
-          <Minus size={13} weight="bold" />
-        </button>
-        <button
-          type="button"
-          onClick={toggleMaximize}
-          title={maximized ? t("Restore") : t("Maximize")}
-          aria-label={maximized ? t("Restore") : t("Maximize")}
-          className="w-7 h-7 rounded-full flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-surface/80 transition-colors duration-150"
-        >
-          {maximized ? <Copy size={12} weight="bold" /> : <Square size={12} weight="bold" />}
-        </button>
-        <button
-          type="button"
-          onClick={() => win.close().catch(() => {})}
-          title={t("Close")}
-          aria-label={t("Close")}
-          className="w-7 h-7 rounded-full flex items-center justify-center text-ink-secondary hover:bg-red-600 hover:text-white transition-colors duration-150"
-        >
-          <X size={13} weight="bold" />
-        </button>
+        <div className="flex items-stretch h-full">
+          <button
+            type="button"
+            onClick={() => win.minimize().catch(() => {})}
+            title={t("Minimize")}
+            aria-label={t("Minimize")}
+            className="w-11 h-full flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors duration-150"
+          >
+            <Minus size={13} weight="bold" />
+          </button>
+          <button
+            type="button"
+            onClick={toggleMaximize}
+            title={maximized ? t("Restore") : t("Maximize")}
+            aria-label={maximized ? t("Restore") : t("Maximize")}
+            className="w-11 h-full flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors duration-150"
+          >
+            {maximized ? <Copy size={12} weight="bold" /> : <Square size={12} weight="bold" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => win.close().catch(() => {})}
+            title={t("Close")}
+            aria-label={t("Close")}
+            className="w-11 h-full flex items-center justify-center text-ink-secondary hover:bg-red-600 hover:text-white transition-colors duration-150"
+          >
+            <X size={13} weight="bold" />
+          </button>
+        </div>
       </div>
     </header>
   );
