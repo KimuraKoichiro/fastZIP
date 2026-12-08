@@ -1,7 +1,17 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { motion } from "motion/react";
-import { Copy, Desktop, GearSix, Minus, Moon, Square, Sun, X } from "@phosphor-icons/react";
+import {
+  Copy,
+  Desktop,
+  GearSix,
+  MagnifyingGlass,
+  Minus,
+  Moon,
+  Square,
+  Sun,
+  X,
+} from "@phosphor-icons/react";
 import { BrandMark } from "./BrandMark";
 import { useUIStore } from "../state/uiStore";
 import { useSettingsStore } from "../state/settingsStore";
@@ -23,6 +33,7 @@ export default function TitleBar() {
   const activePage = useUIStore((s) => s.activePage);
   const setPage = useUIStore((s) => s.setPage);
   const setSettingsOpen = useUIStore((s) => s.setSettingsOpen);
+  const setCommandPaletteOpen = useUIStore((s) => s.setCommandPaletteOpen);
   const archivePath = useExplorerStore((s) => s.archivePath);
   const closeArchive = useExplorerStore((s) => s.closeArchive);
   const sources = useCompressStore((s) => s.sources);
@@ -63,13 +74,13 @@ export default function TitleBar() {
     <header
       data-tauri-drag-region
       onDoubleClick={toggleMaximize}
-      className="relative z-10 h-10 bg-chrome border-b border-line-subtle grid grid-cols-[1fr_auto_1fr] items-center gap-2 pl-3.5 pr-0 select-none shrink-0"
+      className="relative z-10 h-11 bg-transparent grid grid-cols-[1fr_auto_1fr] items-center gap-2 pl-4 pr-0 select-none shrink-0"
     >
-      {/* Left: Brand Mark + Active Archive Name */}
-      <div className="flex items-center gap-2 min-w-0">
+      {/* Left: Brand Mark + Frosted Active Archive Capsule */}
+      <div className="flex items-center gap-2.5 min-w-0">
         <div className="flex items-center gap-2 pointer-events-none text-ink-primary shrink-0">
-          <BrandMark size={18} />
-          <span className="text-[13px] font-semibold tracking-[-0.01em] whitespace-nowrap">
+          <BrandMark size={20} />
+          <span className="text-[13.5px] font-semibold tracking-[-0.02em] whitespace-nowrap">
             FastZIP
           </span>
         </div>
@@ -78,10 +89,9 @@ export default function TitleBar() {
           <div
             data-tauri-drag-region="false"
             onDoubleClick={(e) => e.stopPropagation()}
-            className="hidden sm:inline-flex items-center gap-1 text-[12px] text-ink-muted min-w-0 max-w-[240px]"
+            className="hidden sm:inline-flex items-center gap-1.5 pl-2.5 pr-1 py-0.5 rounded-full bg-base/85 border border-line-subtle shadow-xs text-[12px] min-w-0 max-w-[230px]"
           >
-            <span className="text-line-strong">/</span>
-            <span className="truncate font-medium text-ink-secondary" title={archivePath}>
+            <span className="truncate font-medium text-ink-primary" title={archivePath}>
               {basename(archivePath)}
             </span>
             <button
@@ -89,7 +99,7 @@ export default function TitleBar() {
               onClick={closeArchive}
               title={t("Close Archive")}
               aria-label={t("Close Archive")}
-              className="p-0.5 rounded hover:bg-hover text-ink-muted hover:text-ink-primary transition-colors duration-100"
+              className="p-0.5 rounded-full hover:bg-hover text-ink-muted hover:text-ink-primary transition-colors duration-100"
             >
               <X size={11} weight="bold" />
             </button>
@@ -97,12 +107,12 @@ export default function TitleBar() {
         )}
       </div>
 
-      {/* Center: Compact 2-Mode Switcher */}
+      {/* Center: Tactile Segmented Mode Switcher */}
       <nav
         aria-label="Primary navigation"
         onDoubleClick={(e) => e.stopPropagation()}
         data-tauri-drag-region="false"
-        className="flex items-center p-0.5 rounded-lg bg-hover/80 border border-line-subtle shrink-0"
+        className="flex items-center p-[3px] rounded-[10px] bg-black/[0.045] dark:bg-white/[0.055] border border-line-subtle shrink-0"
       >
         {NAV_ITEMS.map(({ key, labelKey }) => {
           const active = activePage === key;
@@ -111,7 +121,7 @@ export default function TitleBar() {
               key={key}
               type="button"
               onClick={() => setPage(key)}
-              className={`relative px-3.5 py-1 rounded-md inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap transition-colors duration-150 ${
+              className={`relative px-4 py-1 rounded-[7px] inline-flex items-center gap-1.5 text-[12.5px] whitespace-nowrap transition-colors duration-150 ${
                 active ? "font-medium text-ink-primary" : "text-ink-secondary hover:text-ink-primary"
               }`}
             >
@@ -119,12 +129,12 @@ export default function TitleBar() {
                 <motion.span
                   layoutId="fastzip-mode-pill"
                   transition={{ type: "spring", stiffness: 520, damping: 38 }}
-                  className="absolute inset-0 rounded-[5px] bg-base shadow-xs border border-line-subtle"
+                  className="absolute inset-0 rounded-[7px] bg-base shadow-thumb border border-line-subtle/80"
                 />
               )}
               <span className="relative z-10">{t(labelKey)}</span>
               {key === "compress" && sources.length > 0 && (
-                <span className="relative z-10 px-1.5 py-px rounded bg-accent-soft text-[11px] font-medium text-accent-fg tabular-nums">
+                <span className="relative z-10 px-1.5 py-px rounded-full bg-accent-soft text-[11px] font-semibold text-accent-fg tabular-nums">
                   {sources.length}
                 </span>
               )}
@@ -133,19 +143,29 @@ export default function TitleBar() {
         })}
       </nav>
 
-      {/* Right: Settings, Theme & Window Controls */}
+      {/* Right: Quiet Controls + Native Window Buttons */}
       <div
         className="flex items-center justify-self-end h-full shrink-0"
         onDoubleClick={(e) => e.stopPropagation()}
         data-tauri-drag-region="false"
       >
-        <div className="flex items-center gap-1 pr-2">
+        <div className="flex items-center gap-0.5 pr-2">
+          <button
+            type="button"
+            onClick={() => setCommandPaletteOpen(true)}
+            title={`${t("Command Palette")} (Ctrl+K)`}
+            aria-label={t("Command Palette")}
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors duration-100"
+          >
+            <MagnifyingGlass size={14} />
+          </button>
+
           <button
             type="button"
             onClick={() => setSettingsOpen(true)}
             title={`${t("Settings")} (Ctrl+,)`}
             aria-label={t("Settings")}
-            className="w-7 h-7 rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors duration-100"
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors duration-100"
           >
             <GearSix size={15} />
           </button>
@@ -155,7 +175,7 @@ export default function TitleBar() {
             onClick={cycleTheme}
             title={`${t("Appearance")}: ${t(theme.charAt(0).toUpperCase() + theme.slice(1))}`}
             aria-label={t("Appearance")}
-            className="w-7 h-7 rounded-md flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors duration-100"
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors duration-100"
           >
             {theme === "dark" ? (
               <Moon size={15} />

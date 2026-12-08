@@ -5,6 +5,7 @@ export default {
   theme: {
     extend: {
       colors: {
+        shell: "var(--surface-shell)",
         chrome: "var(--surface-chrome)",
         base: "var(--surface-base)",
         subtle: "var(--surface-subtle)",
@@ -20,6 +21,7 @@ export default {
         accent: {
           DEFAULT: "var(--accent)",
           hover: "var(--accent-hover)",
+          light: "var(--accent-light)",
           soft: "var(--accent-soft)",
           fg: "var(--accent-fg)",
         },
@@ -62,10 +64,10 @@ export default {
         ],
       },
       boxShadow: {
-        xs: "0 1px 2px rgba(0, 0, 0, 0.05)",
-        sm: "0 2px 6px rgba(0, 0, 0, 0.06)",
-        popover: "0 10px 28px -6px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--border-subtle)",
-        modal: "0 20px 50px -12px rgba(0, 0, 0, 0.28)",
+        xs: "0 1px 2px rgba(15, 23, 42, 0.05)",
+        thumb: "0 1px 3px rgba(15, 23, 42, 0.1), 0 0 0 1px var(--border-subtle)",
+        popover: "0 14px 36px -8px rgba(0, 0, 0, 0.18), 0 0 0 1px var(--border-strong)",
+        modal: "0 24px 64px -16px rgba(0, 0, 0, 0.3)",
       },
     },
   },

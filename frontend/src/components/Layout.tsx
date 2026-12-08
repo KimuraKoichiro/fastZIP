@@ -9,11 +9,13 @@ import DragDropOverlay from "./DragDropOverlay";
 
 export default function Layout({ children }: { children: ReactNode }) {
   return (
-    <div className="relative h-screen flex flex-col bg-base text-ink-primary overflow-hidden border border-line-subtle">
+    <div className="relative h-screen flex flex-col app-shell-bg text-ink-primary overflow-hidden border border-line-subtle">
       <TitleBar />
 
-      <main className="relative flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-base">
-        {children}
+      <main className="relative flex-1 min-w-0 min-h-0 flex flex-col px-2.5 pb-1.5 overflow-hidden">
+        <div className="workspace-sheet flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
+          {children}
+        </div>
       </main>
 
       <StatusBar />

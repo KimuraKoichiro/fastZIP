@@ -2,6 +2,7 @@ import { Globe } from "@phosphor-icons/react";
 import { useSettingsStore } from "../state/settingsStore";
 import { useExplorerStore } from "../state/explorerStore";
 import { useCompressStore } from "../state/compressStore";
+import { useTaskStore } from "../state/taskStore";
 import { useUIStore } from "../state/uiStore";
 import { useI18n } from "../hooks/useI18n";
 import { tauriInvoke } from "../lib/tauri";
@@ -19,6 +20,9 @@ export default function StatusBar() {
   const treeIndex = useExplorerStore((s) => s.treeIndex);
   const selectedPaths = useExplorerStore((s) => s.selectedPaths);
   const sources = useCompressStore((s) => s.sources);
+  const tasks = useTaskStore((s) => s.tasks);
+
+  const hasRunning = tasks.some((item) => item.status === "running");
 
   const handleLanguageChange = async (code: string) => {
     setLanguage(code);
@@ -26,16 +30,23 @@ export default function StatusBar() {
   };
 
   return (
-    <footer className="relative z-10 h-[26px] bg-chrome border-t border-line-subtle px-3.5 flex items-center justify-between text-[11.5px] text-ink-muted shrink-0">
-      <div className="flex items-center gap-3 min-w-0 tabular-nums">
+    <footer className="relative z-10 h-7 bg-transparent px-3.5 flex items-center justify-between text-[11.5px] text-ink-muted shrink-0">
+      <div className="flex items-center gap-2.5 min-w-0 tabular-nums">
+        <span
+          className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+            hasRunning ? "bg-accent animate-pulse" : "bg-emerald-500/80"
+          }`}
+        />
+
         {activePage === "explorer" && inspection && treeIndex ? (
           <>
-            <span className="font-medium text-ink-secondary">
+            <span className="px-1.5 py-px rounded bg-base/80 border border-line-subtle text-[10.5px] font-semibold text-ink-primary tracking-wide">
               {formatLabel(inspection.format)}
             </span>
             <span>
               {treeIndex.totalFiles} {t("Files")}
             </span>
+            <span className="text-line-strong">·</span>
             <span>
               {formatBytes(treeIndex.totalUncompressed)}
               {treeIndex.totalCompressed > 0 && treeIndex.totalUncompressed > 0
@@ -46,16 +57,20 @@ export default function StatusBar() {
                 : ""}
             </span>
             {selectedPaths.size > 0 && (
-              <span className="text-accent-fg font-medium">
-                {selectedPaths.size} {t("selected")}
-              </span>
+              <>
+                <span className="text-line-strong">·</span>
+                <span className="text-accent-fg font-medium">
+                  {selectedPaths.size} {t("selected")}
+                </span>
+              </>
             )}
           </>
         ) : activePage === "compress" && sources.length > 0 ? (
           <>
-            <span className="text-ink-secondary font-medium">
+            <span className="text-ink-primary font-medium">
               {sources.length} {t("staged")}
             </span>
+            <span className="text-line-strong">·</span>
             <span>{formatBytes(sources.reduce((acc, s) => acc + s.size, 0))}</span>
           </>
         ) : (

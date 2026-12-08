@@ -1,5 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowLeft,
   ArrowUp,
@@ -10,7 +11,6 @@ import {
   DotsThree,
   Export,
   Eye,
-  FileArchive,
   Fingerprint,
   FolderOpen,
   ListBullets,
@@ -23,6 +23,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { ArchiveStackEmblem } from "../components/BrandMark";
 import { useExplorerStore, type SortField } from "../state/explorerStore";
 import { useCompressStore } from "../state/compressStore";
 import { useUIStore } from "../state/uiStore";
@@ -46,7 +47,8 @@ import ExtractModal, { type ExtractDialogConfig } from "../components/explorer/E
 import PreviewDrawer from "../components/explorer/PreviewDrawer";
 import type { FilenameEncoding } from "../types";
 
-const ENTRY_ROW_HEIGHT = 34;
+const ENTRY_ROW_HEIGHT = 38;
+const EMPTY_FORMAT_CHIPS = ["ZIP", "7Z", "TAR.ZST", "TAR.GZ", "RAR", "ISO"];
 
 function isOsJunkPath(fullPath: string): boolean {
   const lower = fullPath.toLowerCase();
@@ -58,6 +60,16 @@ function isOsJunkPath(fullPath: string): boolean {
     base === "thumbs.db" ||
     base === "desktop.ini"
   );
+}
+
+function inferBadgeFromFilename(name: string): string {
+  const lower = name.toLowerCase().replace(/\.\d{3,}$/, "");
+  if (lower.endsWith(".tar.zst") || lower.endsWith(".tzst")) return "TAR.ZST";
+  if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) return "TAR.GZ";
+  if (lower.endsWith(".tar.xz") || lower.endsWith(".txz")) return "TAR.XZ";
+  if (lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2")) return "TAR.BZ2";
+  const ext = lower.split(".").pop() ?? "";
+  return ext ? ext.toUpperCase() : "ARC";
 }
 
 export default function ExplorerPage() {
@@ -208,6 +220,11 @@ export default function ExplorerPage() {
   const allVisibleSelected =
     allRowPaths.length > 0 && allRowPaths.every((p) => selectedPaths.has(p));
 
+  const focusedIsFile = useMemo(
+    () => Boolean(focusedPath && rows.find((r) => r.fullPath === focusedPath && !r.isDir)),
+    [focusedPath, rows],
+  );
+
   const runSmartExtract = (selectedOnly: string[] | null) => {
     if (!archivePath) return;
     const targetDir = inspection?.suggested_output_dir ?? dirname(archivePath);
@@ -350,47 +367,54 @@ export default function ExplorerPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  // ── Calm Empty State ───────────────────────────────────────────────
+  // ── Tactile Empty Drop Vessel ──────────────────────────────────────
   if (!archivePath) {
     return (
-      <div className="flex-1 min-h-0 overflow-auto flex items-center justify-center p-6">
-        <div className="w-full max-w-md space-y-5">
-          <div
-            onClick={browseArchive}
-            className="rounded-xl border border-dashed border-line-strong bg-subtle/60 hover:border-accent/60 hover:bg-subtle transition-colors duration-150 px-6 py-8 text-center cursor-pointer space-y-4"
-          >
-            <div className="w-11 h-11 rounded-lg bg-accent-soft text-accent-fg flex items-center justify-center mx-auto">
-              <FileArchive size={24} weight="duotone" />
-            </div>
-
-            <div className="space-y-1">
-              <h1 className="text-[15.5px] font-semibold text-ink-primary">
-                {t("Drop an archive to browse, or files to pack")}
-              </h1>
-              <p className="text-[12px] text-ink-muted">
-                ZIP · 7Z · TAR.ZST · TAR.GZ · TAR.XZ · RAR · ISO · WIM
-              </p>
-            </div>
-
+      <div className="relative flex-1 min-h-0 overflow-auto flex items-center justify-center p-6">
+        <div className="w-full max-w-[460px] space-y-5">
+          <div className="drop-vessel-halo">
             <div
-              className="pt-1 flex items-center justify-center gap-2.5"
-              onClick={(e) => e.stopPropagation()}
+              onClick={browseArchive}
+              className="group rounded-[16px] border border-dashed border-line-strong/75 hover:border-accent/60 bg-base px-8 py-9 text-center cursor-pointer transition-colors duration-200 space-y-5"
             >
-              <button
-                type="button"
-                onClick={browseArchive}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-[13px] font-medium transition-colors duration-100"
+              <ArchiveStackEmblem />
+
+              <div className="space-y-1.5">
+                <h1 className="text-[16.5px] font-semibold tracking-[-0.02em] text-ink-primary">
+                  {t("Drop an archive to browse, or files to pack")}
+                </h1>
+                <div className="flex flex-wrap items-center justify-center gap-1 pt-0.5">
+                  {EMPTY_FORMAT_CHIPS.map((fmt) => (
+                    <span
+                      key={fmt}
+                      className="px-1.5 py-0.5 rounded bg-subtle border border-line-subtle font-mono text-[10.5px] text-ink-muted"
+                    >
+                      {fmt}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div
+                className="pt-0.5 flex items-center justify-center gap-2.5"
+                onClick={(e) => e.stopPropagation()}
               >
-                <FolderOpen size={15} weight="bold" />
-                <span>{t("Open Archive")}</span>
-              </button>
-              <button
-                type="button"
-                onClick={selectFilesToPack}
-                className="px-3.5 py-1.5 rounded-lg bg-base hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary transition-colors duration-100"
-              >
-                {t("Select Files to Pack")}
-              </button>
+                <button
+                  type="button"
+                  onClick={browseArchive}
+                  className="btn-primary h-8 inline-flex items-center gap-1.5 px-4 rounded-lg text-[13px] font-medium"
+                >
+                  <FolderOpen size={15} weight="bold" />
+                  <span>{t("Open Archive")}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={selectFilesToPack}
+                  className="btn-secondary h-8 px-3.5 rounded-lg text-[13px] font-medium"
+                >
+                  {t("Select Files to Pack")}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -409,39 +433,46 @@ export default function ExplorerPage() {
                 </button>
               </div>
 
-              <div className="rounded-xl border border-line-subtle bg-base divide-y divide-line-subtle overflow-hidden">
-                {recentArchives.slice(0, 5).map((path) => (
-                  <div
-                    key={path}
-                    className="group h-9 px-3 flex items-center justify-between gap-2.5 hover:bg-hover/65 transition-colors duration-100"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => openArchive(path)}
-                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+              <div className="inset-group divide-y divide-line-subtle overflow-hidden">
+                {recentArchives.slice(0, 5).map((path) => {
+                  const name = basename(path);
+                  const badge = inferBadgeFromFilename(name);
+                  return (
+                    <div
+                      key={path}
+                      className="group h-10 px-3 flex items-center justify-between gap-2.5 hover:bg-hover transition-colors duration-100"
                     >
-                      <FileIcon name={basename(path)} isDir={false} size={16} />
-                      <span className="text-[12.5px] font-medium text-ink-primary group-hover:text-accent-fg truncate">
-                        {basename(path)}
-                      </span>
-                      <span
-                        className="text-[11.5px] text-ink-muted truncate flex-1 font-mono"
-                        title={path}
+                      <button
+                        type="button"
+                        onClick={() => openArchive(path)}
+                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
                       >
-                        {dirname(path)}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => removeRecentArchive(path)}
-                      title={t("Remove")}
-                      aria-label={t("Remove")}
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded text-ink-muted hover:text-red-500 transition-opacity duration-100"
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                ))}
+                        <FileIcon name={name} isDir={false} size={16} />
+                        <span className="text-[12.5px] font-medium text-ink-primary group-hover:text-accent-fg truncate">
+                          {name}
+                        </span>
+                        <span className="px-1.5 py-px rounded bg-base border border-line-subtle font-mono text-[10px] text-ink-muted shrink-0">
+                          {badge}
+                        </span>
+                        <span
+                          className="text-[11px] text-ink-muted truncate flex-1 font-mono"
+                          title={path}
+                        >
+                          {dirname(path)}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeRecentArchive(path)}
+                        title={t("Remove")}
+                        aria-label={t("Remove")}
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-ink-muted hover:text-red-500 transition-opacity duration-100"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -477,8 +508,8 @@ export default function ExplorerPage() {
   // ── Loaded Archive Workspace ───────────────────────────────────────
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      {/* Compact Single-Row Archive Toolbar */}
-      <div className="h-11 px-3.5 border-b border-line-subtle bg-chrome/50 flex items-center justify-between gap-2 shrink-0">
+      {/* Airy Single-Row Archive Toolbar */}
+      <div className="h-12 px-4 border-b border-line-subtle bg-subtle/50 flex items-center justify-between gap-2.5 shrink-0">
         {/* Left: Breadcrumbs */}
         <div className="min-w-0 flex items-center gap-1 text-[12.5px] overflow-x-auto no-scrollbar">
           {currentFolder && viewMode === "tree" && (
@@ -494,7 +525,7 @@ export default function ExplorerPage() {
           <button
             type="button"
             onClick={() => setCurrentFolder("")}
-            className={`px-1.5 py-0.5 rounded hover:bg-hover shrink-0 ${
+            className={`px-1.5 py-0.5 rounded-md hover:bg-hover shrink-0 transition-colors duration-100 ${
               currentFolder === "" ? "font-semibold text-ink-primary" : "text-ink-muted"
             }`}
           >
@@ -509,7 +540,7 @@ export default function ExplorerPage() {
                 <button
                   type="button"
                   onClick={() => setCurrentFolder(target)}
-                  className={`px-1.5 py-0.5 rounded hover:bg-hover truncate max-w-[140px] ${
+                  className={`px-1.5 py-0.5 rounded-md hover:bg-hover truncate max-w-[140px] transition-colors duration-100 ${
                     isLast ? "font-semibold text-ink-primary" : "text-ink-secondary"
                   }`}
                 >
@@ -533,7 +564,7 @@ export default function ExplorerPage() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t("Search entries...")}
-              className="w-32 focus:w-44 transition-[width] duration-150 h-7 pl-7 pr-6 rounded-md bg-base border border-line-subtle text-[12px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
+              className="w-32 focus:w-44 transition-[width] duration-150 h-[30px] pl-7 pr-6 rounded-lg bg-base border border-line-subtle text-[12px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/15"
             />
             {searchQuery && (
               <button
@@ -546,7 +577,7 @@ export default function ExplorerPage() {
             )}
           </div>
 
-          <div className="flex items-center h-7 rounded-md border border-line-subtle bg-hover/70 p-0.5">
+          <div className="flex items-center h-[30px] rounded-lg border border-line-subtle bg-hover p-0.5">
             {(
               [
                 { mode: "tree", Icon: TreeStructure, title: "Tree View" },
@@ -558,7 +589,7 @@ export default function ExplorerPage() {
                 type="button"
                 onClick={() => setViewMode(mode)}
                 title={t(title)}
-                className={`h-6 w-6 rounded flex items-center justify-center transition-colors duration-100 ${
+                className={`h-6 w-6 rounded-[5px] flex items-center justify-center transition-colors duration-100 ${
                   viewMode === mode
                     ? "bg-base text-ink-primary shadow-xs"
                     : "text-ink-muted hover:text-ink-primary"
@@ -573,7 +604,7 @@ export default function ExplorerPage() {
             value={encoding}
             onChange={(e) => setEncoding(e.target.value as FilenameEncoding)}
             title={t("Filename Encoding")}
-            className="h-7 px-2 rounded-md bg-base border border-line-subtle text-[12px] text-ink-secondary focus:outline-none focus:border-accent"
+            className="h-[30px] px-2 rounded-lg bg-base border border-line-subtle text-[12px] text-ink-secondary focus:outline-none focus:border-accent"
           >
             <option value="auto">{t("Auto")}</option>
             <option value="utf8">UTF-8</option>
@@ -588,7 +619,7 @@ export default function ExplorerPage() {
               type="button"
               onClick={() => runSmartExtract(null)}
               disabled={loading || entries.length === 0}
-              className="h-7 inline-flex items-center gap-1.5 px-3 rounded-md bg-accent hover:bg-accent-hover text-white text-[12px] font-medium disabled:opacity-50 transition-colors duration-100"
+              className="btn-primary h-[30px] inline-flex items-center gap-1.5 px-3.5 rounded-lg text-[12px] font-medium"
             >
               <Export size={13} weight="bold" />
               <span>{t("Smart Extract")}</span>
@@ -603,7 +634,7 @@ export default function ExplorerPage() {
             }}
             disabled={loading || entries.length === 0}
             title={t("Extract Options")}
-            className="h-7 w-7 rounded-md bg-base hover:bg-hover border border-line-subtle text-ink-secondary hover:text-ink-primary inline-flex items-center justify-center disabled:opacity-50 transition-colors duration-100"
+            className="btn-secondary h-[30px] w-[30px] rounded-lg inline-flex items-center justify-center text-ink-secondary hover:text-ink-primary"
           >
             <SlidersHorizontal size={13} />
           </button>
@@ -614,13 +645,13 @@ export default function ExplorerPage() {
               onClick={() => setMoreMenuOpen((v) => !v)}
               title={t("More Actions")}
               aria-label={t("More Actions")}
-              className="h-7 w-7 rounded-md bg-base hover:bg-hover border border-line-subtle text-ink-secondary hover:text-ink-primary inline-flex items-center justify-center transition-colors duration-100"
+              className="btn-secondary h-[30px] w-[30px] rounded-lg inline-flex items-center justify-center text-ink-secondary hover:text-ink-primary"
             >
               <DotsThree size={16} weight="bold" />
             </button>
 
             {moreMenuOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-52 rounded-lg bg-base border border-line-strong shadow-popover py-1 z-30 text-[12.5px]">
+              <div className="absolute right-0 top-full mt-1.5 w-56 rounded-xl bg-base/95 backdrop-blur-xl border border-line-strong shadow-popover py-1.5 z-30 text-[12.5px]">
                 <button
                   type="button"
                   disabled={testing || loading}
@@ -628,7 +659,7 @@ export default function ExplorerPage() {
                     setMoreMenuOpen(false);
                     runIntegrityTest();
                   }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2 text-left text-ink-primary hover:bg-hover disabled:opacity-50"
+                  className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left text-ink-primary hover:bg-hover disabled:opacity-50"
                 >
                   <ShieldCheck size={14} className="text-ink-secondary" />
                   <span>{testing ? t("Testing...") : t("Test Integrity")}</span>
@@ -643,7 +674,7 @@ export default function ExplorerPage() {
                     }}
                     className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left text-ink-primary hover:bg-hover"
                   >
-                    <span className="inline-flex items-center gap-2">
+                    <span className="inline-flex items-center gap-2.5">
                       <Broom size={14} className="text-amber-500" />
                       <span>{t("Clean Extract (Skip Junk)")}</span>
                     </span>
@@ -659,13 +690,13 @@ export default function ExplorerPage() {
                     setMoreMenuOpen(false);
                     setHashModalOpen(true);
                   }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2 text-left text-ink-primary hover:bg-hover"
+                  className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left text-ink-primary hover:bg-hover"
                 >
                   <Fingerprint size={14} className="text-ink-secondary" />
                   <span>{t("Checksums")}</span>
                 </button>
 
-                <div className="my-1 h-px bg-line-subtle" />
+                <div className="my-1.5 h-px bg-line-subtle" />
 
                 <button
                   type="button"
@@ -674,7 +705,7 @@ export default function ExplorerPage() {
                     setPreviewTargetPath(null);
                     closeArchive();
                   }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2 text-left text-ink-secondary hover:text-ink-primary hover:bg-hover"
+                  className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left text-ink-secondary hover:text-ink-primary hover:bg-hover"
                 >
                   <X size={14} />
                   <span>{t("Close Archive")}</span>
@@ -717,17 +748,17 @@ export default function ExplorerPage() {
         </div>
       )}
 
-      {/* Main Content Split: File Table + On-Demand PreviewDrawer */}
+      {/* Main Content Split: File Table + Animated QuickLook Drawer */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <div className="flex-1 min-w-0 min-h-0 flex flex-col">
           {loading ? (
             <div className="p-4 space-y-2">
               {Array.from({ length: 10 }).map((_, idx) => (
-                <div key={idx} className="h-7 rounded bg-subtle animate-pulse" />
+                <div key={idx} className="h-8 rounded-lg bg-subtle animate-pulse" />
               ))}
             </div>
           ) : error ? (
-            <div className="p-5 max-w-md mx-auto mt-10 rounded-xl border border-red-500/30 bg-subtle text-center space-y-2">
+            <div className="p-5 max-w-md mx-auto mt-10 inset-group border-red-500/30 text-center space-y-2">
               <WarningCircle size={24} className="mx-auto text-red-500" />
               <p className="text-[12.5px] text-red-500 break-words">{error}</p>
             </div>
@@ -737,7 +768,7 @@ export default function ExplorerPage() {
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-[36px_minmax(0,1fr)_88px_88px_92px_36px] items-center bg-subtle border-b border-line-subtle text-ink-muted px-2 h-8 shrink-0">
+              <div className="grid grid-cols-[36px_minmax(0,1fr)_88px_88px_96px_36px] items-center bg-subtle/60 border-b border-line-subtle text-ink-muted px-3 h-8 shrink-0">
                 <div className="flex items-center justify-center">
                   <input
                     type="checkbox"
@@ -761,7 +792,7 @@ export default function ExplorerPage() {
                 <div />
               </div>
 
-              <div ref={tableScrollRef} className="flex-1 min-h-0 overflow-auto">
+              <div ref={tableScrollRef} className="flex-1 min-h-0 overflow-auto py-1">
                 <div
                   style={{
                     height: `${rowVirtualizer.getTotalSize()}px`,
@@ -783,11 +814,13 @@ export default function ExplorerPage() {
                             height: `${vRow.size}px`,
                             transform: `translateY(${vRow.start}px)`,
                           }}
-                          className="px-2 flex items-center hover:bg-hover/65 cursor-pointer border-b border-line-subtle/50"
+                          className="px-1.5 flex items-center"
                         >
-                          <div className="pl-9 flex items-center gap-2 text-[12.5px] text-ink-secondary">
-                            <ArrowUp size={13} />
-                            <span>..</span>
+                          <div className="w-full h-[34px] rounded-lg px-2 flex items-center hover:bg-hover cursor-pointer transition-colors duration-100">
+                            <div className="pl-9 flex items-center gap-2 text-[12.5px] text-ink-secondary">
+                              <ArrowUp size={13} />
+                              <span>..</span>
+                            </div>
                           </div>
                         </div>
                       );
@@ -822,87 +855,91 @@ export default function ExplorerPage() {
                           height: `${vRow.size}px`,
                           transform: `translateY(${vRow.start}px)`,
                         }}
-                        className={`group grid grid-cols-[36px_minmax(0,1fr)_88px_88px_92px_36px] items-center px-2 border-b border-line-subtle/40 cursor-default transition-colors duration-75 ${
-                          isChecked
-                            ? "bg-accent-soft"
-                            : isFocused
-                              ? "bg-hover"
-                              : "hover:bg-hover/65"
-                        }`}
+                        className="px-1.5 flex items-center"
                       >
-                        <div className="flex items-center justify-center">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleSelect(node.fullPath)}
-                            onClick={(e) => e.stopPropagation()}
-                            className={`rounded transition-opacity duration-100 ${
-                              isChecked ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-                            }`}
-                          />
-                        </div>
+                        <div
+                          className={`group w-full h-[34px] rounded-lg grid grid-cols-[36px_minmax(0,1fr)_88px_88px_96px_36px] items-center px-1.5 cursor-default transition-colors duration-100 ${
+                            isChecked
+                              ? "bg-accent-soft"
+                              : isFocused
+                                ? "bg-accent-soft/55 ring-1 ring-accent/25"
+                                : "hover:bg-hover"
+                          }`}
+                        >
+                          <div className="flex items-center justify-center">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleSelect(node.fullPath)}
+                              onClick={(e) => e.stopPropagation()}
+                              className={`rounded transition-opacity duration-100 ${
+                                isChecked ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                              }`}
+                            />
+                          </div>
 
-                        <div className="px-2 min-w-0 flex items-center gap-2 text-[12.5px]">
-                          <FileIcon name={node.name} isDir={node.isDir} size={16} />
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (node.isDir) handlePreviewOrOpen(node);
-                            }}
-                            className={`truncate text-left ${
-                              node.isDir
-                                ? "font-medium text-ink-primary hover:text-accent-fg cursor-pointer"
-                                : "text-ink-primary"
-                            }`}
-                            title={node.fullPath}
-                          >
-                            {displayName}
-                          </button>
-                          {node.isDir && node.fileCount > 0 && (
-                            <span className="text-[11px] text-ink-muted tabular-nums shrink-0">
-                              {node.fileCount}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="px-2 text-right text-[12px] text-ink-secondary tabular-nums truncate">
-                          {node.hasSize ? formatBytes(node.uncompressedSize) : "-"}
-                        </div>
-
-                        <div className="px-2 text-right text-[12px] text-ink-muted tabular-nums truncate">
-                          {node.compressedSize > 0 ? formatBytes(node.compressedSize) : "-"}
-                        </div>
-
-                        <div className="px-2 flex items-center justify-end gap-1.5 text-[12px] text-ink-muted tabular-nums">
-                          {ratioNum !== null && (
-                            <span className="hidden sm:inline-block w-6 h-1 rounded-full bg-hover overflow-hidden">
-                              <span
-                                className="block h-full bg-accent rounded-full"
-                                style={{ width: `${Math.max(8, ratioNum)}%` }}
-                              />
-                            </span>
-                          )}
-                          <span>
-                            {node.hasSize && node.compressedSize > 0
-                              ? formatRatio(node.compressedSize, node.uncompressedSize)
-                              : "-"}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center justify-center">
-                          {!node.isDir && (
+                          <div className="px-2 min-w-0 flex items-center gap-2 text-[12.5px]">
+                            <FileIcon name={node.name} isDir={node.isDir} size={16} />
                             <button
                               type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handlePreviewOrOpen(node);
+                              onClick={() => {
+                                if (node.isDir) handlePreviewOrOpen(node);
                               }}
-                              title={`${t("Preview")} (Space)`}
-                              className="opacity-0 group-hover:opacity-100 p-1 rounded text-ink-secondary hover:text-accent-fg hover:bg-base transition-opacity duration-100"
+                              className={`truncate text-left ${
+                                node.isDir
+                                  ? "font-medium text-ink-primary hover:text-accent-fg cursor-pointer"
+                                  : "text-ink-primary"
+                              }`}
+                              title={node.fullPath}
                             >
-                              <Eye size={13} />
+                              {displayName}
                             </button>
-                          )}
+                            {node.isDir && node.fileCount > 0 && (
+                              <span className="px-1.5 py-px rounded-full bg-subtle border border-line-subtle text-[10.5px] text-ink-muted tabular-nums shrink-0">
+                                {node.fileCount}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="px-2 text-right text-[12px] text-ink-secondary tabular-nums truncate">
+                            {node.hasSize ? formatBytes(node.uncompressedSize) : "-"}
+                          </div>
+
+                          <div className="px-2 text-right text-[12px] text-ink-muted tabular-nums truncate">
+                            {node.compressedSize > 0 ? formatBytes(node.compressedSize) : "-"}
+                          </div>
+
+                          <div className="px-2 flex items-center justify-end gap-1.5 text-[12px] text-ink-muted tabular-nums">
+                            {ratioNum !== null && (
+                              <span className="hidden sm:inline-block w-7 h-1 rounded-full bg-hover overflow-hidden">
+                                <span
+                                  className="block h-full bg-gradient-to-r from-accent to-accent-light rounded-full"
+                                  style={{ width: `${Math.max(10, ratioNum)}%` }}
+                                />
+                              </span>
+                            )}
+                            <span>
+                              {node.hasSize && node.compressedSize > 0
+                                ? formatRatio(node.compressedSize, node.uncompressedSize)
+                                : "-"}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-center">
+                            {!node.isDir && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handlePreviewOrOpen(node);
+                                }}
+                                title={`${t("Preview")} (Space)`}
+                                className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-ink-secondary hover:text-accent-fg hover:bg-base transition-opacity duration-100"
+                              >
+                                <Eye size={13} />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -913,27 +950,38 @@ export default function ExplorerPage() {
           )}
         </div>
 
-        {previewTargetPath && (
-          <PreviewDrawer
-            entryPath={previewTargetPath}
-            preview={preview}
-            loading={previewLoading}
-            error={previewError}
-            onExtractOne={(entryPath) => {
-              setExtractOverridePaths([entryPath]);
-              setExtractModalOpen(true);
-            }}
-            onClose={() => {
-              setPreviewTargetPath(null);
-              closePreview();
-            }}
-          />
-        )}
+        <AnimatePresence>
+          {previewTargetPath && (
+            <motion.div
+              key="quicklook-drawer"
+              initial={{ width: 0, opacity: 0 }}
+              animate={{ width: "auto", opacity: 1 }}
+              exit={{ width: 0, opacity: 0 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="flex shrink-0 overflow-hidden"
+            >
+              <PreviewDrawer
+                entryPath={previewTargetPath}
+                preview={preview}
+                loading={previewLoading}
+                error={previewError}
+                onExtractOne={(entryPath) => {
+                  setExtractOverridePaths([entryPath]);
+                  setExtractModalOpen(true);
+                }}
+                onClose={() => {
+                  setPreviewTargetPath(null);
+                  closePreview();
+                }}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
-      {/* Slim Selection Action Bar */}
-      {selectedPaths.size > 0 && (
-        <div className="h-9 px-4 bg-chrome border-t border-line-subtle flex items-center justify-between text-[12px] shrink-0">
+      {/* Contextual Bottom Bar: Selection Actions OR Quiet QuickLook Hint */}
+      {selectedPaths.size > 0 ? (
+        <div className="h-10 px-4 bg-subtle/80 border-t border-line-subtle flex items-center justify-between text-[12px] shrink-0">
           <span className="text-ink-primary font-medium tabular-nums">
             {selectedPaths.size} {t("selected")}
           </span>
@@ -948,13 +996,21 @@ export default function ExplorerPage() {
             <button
               type="button"
               onClick={() => runSmartExtract(Array.from(selectedPaths))}
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-accent hover:bg-accent-hover text-white font-medium transition-colors duration-100"
+              className="btn-primary inline-flex items-center gap-1.5 px-3 py-1 rounded-lg font-medium"
             >
               <Export size={12} weight="bold" />
               <span>{t("Extract Selected")}</span>
             </button>
           </div>
         </div>
+      ) : (
+        focusedIsFile &&
+        !previewTargetPath && (
+          <div className="h-7 px-4 bg-subtle/40 border-t border-line-subtle flex items-center justify-between text-[11px] text-ink-muted shrink-0">
+            <span>{t("Space to preview")}</span>
+            <span className="font-mono">↑ / ↓ · Space · Enter</span>
+          </div>
+        )
       )}
 
       {needsPassword && (

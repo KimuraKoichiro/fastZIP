@@ -9,6 +9,7 @@ import {
   Sun,
   X,
 } from "@phosphor-icons/react";
+import { BrandMark } from "./BrandMark";
 import { useSettingsStore } from "../state/settingsStore";
 import { useCompressStore } from "../state/compressStore";
 import { useUIStore } from "../state/uiStore";
@@ -148,7 +149,7 @@ export default function SettingsModal() {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/40 dark:bg-black/60 backdrop-blur-[6px] flex items-center justify-center p-4"
       onClick={() => setOpen(false)}
     >
       <motion.div
@@ -156,16 +157,18 @@ export default function SettingsModal() {
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[500px] max-h-[82vh] flex flex-col rounded-xl bg-base border border-line-strong shadow-modal overflow-hidden"
+        className="modal-surface w-full max-w-[508px] max-h-[84vh] flex flex-col overflow-hidden"
       >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-line-subtle bg-chrome/60 flex items-center justify-between shrink-0">
-          <h2 className="text-[15px] font-semibold text-ink-primary">{t("Settings")}</h2>
+        <div className="px-5 py-3.5 border-b border-line-subtle bg-subtle/60 flex items-center justify-between shrink-0">
+          <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-ink-primary">
+            {t("Settings")}
+          </h2>
           <button
             type="button"
             onClick={() => setOpen(false)}
             aria-label={t("Close")}
-            className="p-1 rounded-md text-ink-muted hover:text-ink-primary hover:bg-hover transition-colors duration-100"
+            className="p-1 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-hover transition-colors duration-100"
           >
             <X size={15} weight="bold" />
           </button>
@@ -174,216 +177,219 @@ export default function SettingsModal() {
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-5">
           {/* Appearance & Language */}
-          <section className="space-y-3">
-            <h3 className="text-[12px] font-semibold text-ink-muted uppercase tracking-wider">
+          <section className="space-y-2">
+            <h3 className="px-1 text-[11.5px] font-semibold text-ink-muted tracking-wide">
               {t("Appearance")}
             </h3>
 
-            <div className="grid grid-cols-3 rounded-lg border border-line-subtle bg-subtle p-0.5 gap-0.5">
-              {themeOptions.map(({ key, labelKey, Icon }) => {
-                const active = theme === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => changeTheme(key)}
-                    className={`flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-md text-[12.5px] font-medium transition-colors duration-100 ${
-                      active
-                        ? "bg-base text-ink-primary shadow-xs border border-line-subtle"
-                        : "text-ink-secondary hover:text-ink-primary"
-                    }`}
-                  >
-                    <Icon size={14} weight={active ? "fill" : "regular"} />
-                    <span>{t(labelKey)}</span>
-                  </button>
-                );
-              })}
-            </div>
+            <div className="inset-group divide-y divide-line-subtle">
+              <div className="p-2.5">
+                <div className="grid grid-cols-3 rounded-lg bg-hover p-0.5 gap-0.5">
+                  {themeOptions.map(({ key, labelKey, Icon }) => {
+                    const active = theme === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => changeTheme(key)}
+                        className={`flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[7px] text-[12.5px] font-medium transition-colors duration-100 ${
+                          active
+                            ? "bg-base text-ink-primary shadow-thumb border border-line-subtle/80"
+                            : "text-ink-secondary hover:text-ink-primary"
+                        }`}
+                      >
+                        <Icon size={14} weight={active ? "fill" : "regular"} />
+                        <span>{t(labelKey)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-[13px] text-ink-primary">{t("Interface Language")}</span>
-              <select
-                value={language}
-                onChange={(e) => changeLanguage(e.target.value)}
-                className="w-48 px-2.5 py-1.5 rounded-lg bg-subtle border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
-              >
-                {locales.map((loc) => (
-                  <option key={loc.code} value={loc.code}>
-                    {loc.name_en} ({loc.name_zh})
-                  </option>
-                ))}
-              </select>
+              <div className="px-4 py-3 flex items-center justify-between gap-4">
+                <span className="text-[13px] text-ink-primary">{t("Interface Language")}</span>
+                <select
+                  value={language}
+                  onChange={(e) => changeLanguage(e.target.value)}
+                  className="w-48 px-2.5 py-1.5 rounded-lg bg-base border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
+                >
+                  {locales.map((loc) => (
+                    <option key={loc.code} value={loc.code}>
+                      {loc.name_en} ({loc.name_zh})
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </section>
 
-          <div className="h-px bg-line-subtle" />
-
           {/* Workflow & Performance */}
-          <section className="space-y-3">
-            <h3 className="text-[12px] font-semibold text-ink-muted uppercase tracking-wider">
+          <section className="space-y-2">
+            <h3 className="px-1 text-[11.5px] font-semibold text-ink-muted tracking-wide">
               {t("Workflow Defaults")}
             </h3>
 
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <div className="text-[13px] text-ink-primary">
-                  {t("Smart Extract (avoid duplicate nested folder)")}
-                </div>
-              </div>
-              <Switch
-                checked={preferences.smart_extract}
-                onChange={(checked) => updatePref("smart_extract", checked)}
-                ariaLabel={t("Smart Extract (avoid duplicate nested folder)")}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-[13px] text-ink-primary">
-                {t("Open destination folder on completion")}
-              </span>
-              <Switch
-                checked={preferences.open_after_complete}
-                onChange={(checked) => updatePref("open_after_complete", checked)}
-                ariaLabel={t("Open destination folder on completion")}
-              />
-            </div>
-
-            {systemInfo?.amsi_available && (
-              <div className="flex items-center justify-between gap-4">
+            <div className="inset-group divide-y divide-line-subtle">
+              <div className="px-4 py-3 flex items-center justify-between gap-4">
                 <span className="text-[13px] text-ink-primary">
-                  {t("Scan extracted files with Windows Defender before writing to disk")}
+                  {t("Smart Extract (avoid duplicate nested folder)")}
                 </span>
                 <Switch
-                  checked={preferences.default_scan_files}
-                  onChange={(checked) => updatePref("default_scan_files", checked)}
-                  ariaLabel={t("Scan extracted files with Windows Defender before writing to disk")}
+                  checked={preferences.smart_extract}
+                  onChange={(checked) => updatePref("smart_extract", checked)}
+                  ariaLabel={t("Smart Extract (avoid duplicate nested folder)")}
                 />
               </div>
-            )}
 
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-[13px] text-ink-primary">{t("Default Overwrite Mode")}</span>
-              <select
-                value={preferences.default_overwrite}
-                onChange={(e) => updatePref("default_overwrite", e.target.value as OverwriteMode)}
-                className="w-48 px-2.5 py-1.5 rounded-lg bg-subtle border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
-              >
-                <option value="overwrite">{t("Overwrite")}</option>
-                <option value="skip">{t("Skip")}</option>
-                <option value="error">{t("Error")}</option>
-              </select>
-            </div>
+              <div className="px-4 py-3 flex items-center justify-between gap-4">
+                <span className="text-[13px] text-ink-primary">
+                  {t("Open destination folder on completion")}
+                </span>
+                <Switch
+                  checked={preferences.open_after_complete}
+                  onChange={(checked) => updatePref("open_after_complete", checked)}
+                  ariaLabel={t("Open destination folder on completion")}
+                />
+              </div>
 
-            <div className="flex items-center justify-between gap-4">
-              <span className="text-[13px] text-ink-primary">{t("Default Threads")}</span>
-              <select
-                value={preferences.default_threads}
-                onChange={(e) => updatePref("default_threads", Number(e.target.value))}
-                className="w-48 px-2.5 py-1.5 rounded-lg bg-subtle border border-line-subtle text-[12.5px] text-ink-primary tabular-nums focus:outline-none focus:border-accent"
-              >
-                <option value={0}>
-                  {t("Auto (All Cores)")} ({cpuCount}T)
-                </option>
-                {[1, 2, 4, 8, 16, 32]
-                  .filter((n) => n <= Math.max(cpuCount, 8))
-                  .map((n) => (
-                    <option key={n} value={n}>
-                      {n}T
-                    </option>
-                  ))}
-              </select>
+              {systemInfo?.amsi_available && (
+                <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <span className="text-[13px] text-ink-primary">
+                    {t("Scan extracted files with Windows Defender before writing to disk")}
+                  </span>
+                  <Switch
+                    checked={preferences.default_scan_files}
+                    onChange={(checked) => updatePref("default_scan_files", checked)}
+                    ariaLabel={t("Scan extracted files with Windows Defender before writing to disk")}
+                  />
+                </div>
+              )}
+
+              <div className="px-4 py-3 flex items-center justify-between gap-4">
+                <span className="text-[13px] text-ink-primary">{t("Default Overwrite Mode")}</span>
+                <select
+                  value={preferences.default_overwrite}
+                  onChange={(e) => updatePref("default_overwrite", e.target.value as OverwriteMode)}
+                  className="w-48 px-2.5 py-1.5 rounded-lg bg-base border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
+                >
+                  <option value="overwrite">{t("Overwrite")}</option>
+                  <option value="skip">{t("Skip")}</option>
+                  <option value="error">{t("Error")}</option>
+                </select>
+              </div>
+
+              <div className="px-4 py-3 flex items-center justify-between gap-4">
+                <span className="text-[13px] text-ink-primary">{t("Default Threads")}</span>
+                <select
+                  value={preferences.default_threads}
+                  onChange={(e) => updatePref("default_threads", Number(e.target.value))}
+                  className="w-48 px-2.5 py-1.5 rounded-lg bg-base border border-line-subtle text-[12.5px] text-ink-primary tabular-nums focus:outline-none focus:border-accent"
+                >
+                  <option value={0}>
+                    {t("Auto (All Cores)")} ({cpuCount}T)
+                  </option>
+                  {[1, 2, 4, 8, 16, 32]
+                    .filter((n) => n <= Math.max(cpuCount, 8))
+                    .map((n) => (
+                      <option key={n} value={n}>
+                        {n}T
+                      </option>
+                    ))}
+                </select>
+              </div>
             </div>
           </section>
 
-          <div className="h-px bg-line-subtle" />
-
           {/* System Integration */}
-          <section className="space-y-3">
-            <h3 className="text-[12px] font-semibold text-ink-muted uppercase tracking-wider">
+          <section className="space-y-2">
+            <h3 className="px-1 text-[11.5px] font-semibold text-ink-muted tracking-wide">
               {t("System Integration")}
             </h3>
 
-            {systemInfo?.os === "windows" && (
-              <>
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13px] text-ink-primary">
-                      {t("Windows Context Menu")}
+            <div className="inset-group divide-y divide-line-subtle">
+              {systemInfo?.os === "windows" && (
+                <>
+                  <div className="px-4 py-3 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13px] font-medium text-ink-primary">
+                        {t("Windows Context Menu")}
+                      </div>
+                      <div className="text-[11.5px] text-ink-muted mt-0.5">
+                        {t("Add Smart Extract and Compress actions to Windows Explorer right-click menu.")}
+                      </div>
                     </div>
-                    <div className="text-[11.5px] text-ink-muted">
-                      {t("Add Smart Extract and Compress actions to Windows Explorer right-click menu.")}
-                    </div>
+                    <Switch
+                      checked={shellMenuEnabled}
+                      disabled={togglingShellMenu}
+                      onChange={toggleShellMenu}
+                      ariaLabel={t("Windows Context Menu")}
+                    />
                   </div>
-                  <Switch
-                    checked={shellMenuEnabled}
-                    disabled={togglingShellMenu}
-                    onChange={toggleShellMenu}
-                    ariaLabel={t("Windows Context Menu")}
-                  />
-                </div>
 
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-[13px] text-ink-primary">{t("Start with Windows")}</div>
-                    <div className="text-[11.5px] text-ink-muted">
-                      {t("Launch FastZIP automatically when you sign in to Windows.")}
+                  <div className="px-4 py-3 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="text-[13px] text-ink-primary">{t("Start with Windows")}</div>
+                      <div className="text-[11.5px] text-ink-muted mt-0.5">
+                        {t("Launch FastZIP automatically when you sign in to Windows.")}
+                      </div>
                     </div>
+                    <Switch
+                      checked={autoStart}
+                      onChange={setAutoStartEnabled}
+                      ariaLabel={t("Start with Windows")}
+                    />
                   </div>
-                  <Switch
-                    checked={autoStart}
-                    onChange={setAutoStartEnabled}
-                    ariaLabel={t("Start with Windows")}
-                  />
-                </div>
-              </>
-            )}
-
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <div className="text-[13px] text-ink-primary">{t("Auto Update")}</div>
-                <div className="text-[11.5px] text-ink-muted">
-                  {t("Check for new versions on startup.")}
-                </div>
-              </div>
-              <Switch
-                checked={autoUpdate}
-                onChange={setAutoUpdateEnabled}
-                ariaLabel={t("Auto Update")}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <button
-                type="button"
-                onClick={checkUpdatesNow}
-                disabled={checkingUpdate}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-subtle hover:bg-hover border border-line-subtle text-[12.5px] font-medium text-ink-primary disabled:opacity-50 transition-colors duration-100"
-              >
-                <ArrowsClockwise size={13} className={checkingUpdate ? "animate-spin" : ""} />
-                <span>{checkingUpdate ? t("Checking...") : t("Check Now")}</span>
-              </button>
-              {updateNote && (
-                <span className="text-[12px] text-ink-secondary tabular-nums">{updateNote}</span>
+                </>
               )}
+
+              <div className="px-4 py-3 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13px] text-ink-primary">{t("Auto Update")}</div>
+                  <div className="text-[11.5px] text-ink-muted mt-0.5">
+                    {t("Check for new versions on startup.")}
+                  </div>
+                </div>
+                <Switch
+                  checked={autoUpdate}
+                  onChange={setAutoUpdateEnabled}
+                  ariaLabel={t("Auto Update")}
+                />
+              </div>
+
+              <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={checkUpdatesNow}
+                  disabled={checkingUpdate}
+                  className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium"
+                >
+                  <ArrowsClockwise size={13} className={checkingUpdate ? "animate-spin" : ""} />
+                  <span>{checkingUpdate ? t("Checking...") : t("Check Now")}</span>
+                </button>
+                {updateNote && (
+                  <span className="text-[12px] text-ink-secondary tabular-nums">{updateNote}</span>
+                )}
+              </div>
             </div>
           </section>
 
-          <div className="h-px bg-line-subtle" />
-
           {/* About */}
-          <section className="rounded-lg border border-line-subtle bg-subtle/60 p-3 flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[13px] font-medium text-ink-primary tabular-nums">
-                FastZIP v{systemInfo?.version ?? "0.3.0"}
-              </div>
-              <div className="text-[11.5px] text-ink-muted truncate">
-                {backends.map((b) => b.label).join(" · ") || "Native Rust Engine"}
+          <section className="inset-group px-4 py-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <BrandMark size={24} />
+              <div className="min-w-0">
+                <div className="text-[13px] font-semibold text-ink-primary tabular-nums">
+                  FastZIP v{systemInfo?.version ?? "0.3.0"}
+                </div>
+                <div className="text-[11.5px] text-ink-muted truncate">
+                  {backends.map((b) => b.label).join(" · ") || "Native Rust Engine"}
+                </div>
               </div>
             </div>
             <button
               type="button"
               onClick={() => openExternal("https://github.com/cccccyccccc/fastZIP").catch(() => {})}
-              className="inline-flex items-center gap-1 text-[12px] text-accent-fg hover:underline shrink-0"
+              className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium text-ink-primary shrink-0"
             >
               <span>GitHub</span>
               <ArrowSquareOut size={12} />
