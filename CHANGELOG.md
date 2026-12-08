@@ -4,7 +4,7 @@ All notable changes to FastZIP will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-12-08
 
 ### Added
 - Parallelized ZIP extraction/compression and integrity verification using memory-mapped I/O (`memmap2`) + `libdeflater` SIMD codecs.
@@ -24,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Replaced `unsafe` non-UTF-8 string conversion in the GBK ZIP test (`src/archive/native.rs`) with byte-level header patching so tests pass reliably on Linux and macOS CI runners.
 - Moved `windows-sys` under `[target.'cfg(windows)'.dependencies]` to eliminate unused-dependency warnings on Unix targets.
 - Fixed Windows installer artifact download and `/DReleaseDir` argument in `.github/workflows/release.yml`.
+- Added `cargo:rerun-if-changed` directives for app icon assets in `src-tauri/build.rs` and hardened multi-platform release asset packaging + SHA-256 checksums.
 
 ## [0.2.1] - 2026-05-04
 
