@@ -8,21 +8,50 @@ export function FastZipMark({ size = 22 }: { size?: number }) {
       aria-hidden="true"
       className="shrink-0"
     >
-      <path
-        d="M3.5 6.2L11.5 2.5L20.5 6.7V11.2L12.5 7.4L3.5 11.4V6.2Z"
+      <rect
+        x="1"
+        y="1"
+        width="22"
+        height="22"
+        rx="5.5"
+        fill="var(--surface-elevated)"
+        stroke="var(--border-strong)"
+        strokeWidth="1"
+      />
+      <polygon
+        points="12,4.5 18.2,8 12,11.5 5.8,8"
         fill="var(--accent)"
       />
-      <path
-        d="M3.5 13.1L12.5 9.1L20.5 12.9V17.6L12.5 21.5L3.5 17.3V13.1Z"
-        stroke="currentColor"
-        strokeWidth="1.65"
-        strokeLinejoin="round"
-        fill="var(--surface-base)"
+      <polygon
+        points="5.8,8 12,11.5 12,12.8 5.8,9.3"
+        fill="var(--accent-hover)"
       />
-      <path
-        d="M12.5 9.1V21.5"
+      <polygon
+        points="12,11.5 18.2,8 18.2,9.3 12,12.8"
+        fill="var(--accent)"
+        fillOpacity="0.72"
+      />
+      <polygon
+        points="5.8,10.7 11.4,13.9 11.4,19.5 5.8,16.3"
+        fill="var(--surface-base)"
         stroke="currentColor"
-        strokeWidth="1.4"
+        strokeWidth="1.1"
+        strokeLinejoin="round"
+      />
+      <polygon
+        points="12.6,13.9 18.2,10.7 18.2,16.3 12.6,19.5"
+        fill="var(--surface-elevated)"
+        stroke="currentColor"
+        strokeWidth="1.1"
+        strokeLinejoin="round"
+      />
+      <line
+        x1="12"
+        y1="14.2"
+        x2="12"
+        y2="19"
+        stroke="var(--accent-fg)"
+        strokeWidth="1.2"
         strokeLinecap="round"
       />
     </svg>

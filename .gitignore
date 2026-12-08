@@ -29,10 +29,11 @@ tmp/
 .claude/
 
 # Temp files
+/screenshots/
 message.png
 *.png
 !assets/*.png
-!images/*.png
+!src-tauri/icons/*.png
 !frontend/src/assets/*.png
 
 # Env

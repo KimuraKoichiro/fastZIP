@@ -2,7 +2,7 @@
 
 [English](../README.md) | [简体中文](README_zh.md) | [日本語](README_ja.md) | [한국어](README_ko.md) | [Français](README_fr.md) | **Deutsch** | [Español](README_es.md) | [Italiano](README_it.md) | [Português](README_pt-BR.md) | [Русский](README_ru.md) | [العربية](README_ar.md) | [Türkçe](README_tr.md)
 
-<img src="../assets/fastzip-icon.png" width="64" height="64" align="right">
+<img src="../assets/fastzip-icon.svg" width="64" height="64" align="right">
 
 Ein natives Archiv-Tool in Rust mit GUI und CLI. Komprimieren, entpacken, testen und benchmarken — alles in einer Binary, ohne externe Abhängigkeiten für gängige Formate.
 
@@ -104,9 +104,6 @@ fastzip formats              # Unterstützte Erweiterungen auflisten
 fastzip backends             # Backend-Status anzeigen
 ```
 
-## Screenshots
-
-![FastZIP Hauptfenster](../images/app.png)
 
 ## Aus dem Quellcode bauen
 

@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a crash, incorrect extraction/compression behavior, or UI issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting an issue in FastZIP. Please check existing issues first before opening a new one.
+  - type: input
+    id: version
+    attributes:
+      label: FastZIP Version / Commit
+      placeholder: "e.g. v0.3.0 / main"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating System & Binary
+      options:
+        - Windows (GUI - fastzip.exe)
+        - Windows (CLI - fastzip-cli.exe)
+        - Linux (GUI / CLI)
+        - macOS (GUI / CLI)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue, archive format involved, and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Command run or GUI action taken
+        2. Archive format / size / options
+        3. Observed result
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Error Output
+      render: text

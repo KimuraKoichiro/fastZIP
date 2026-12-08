@@ -2,7 +2,7 @@
 
 [English](../README.md) | [简体中文](README_zh.md) | [日本語](README_ja.md) | [한국어](README_ko.md) | [Français](README_fr.md) | [Deutsch](README_de.md) | [Español](README_es.md) | [Italiano](README_it.md) | [Português](README_pt-BR.md) | **Русский** | [العربية](README_ar.md) | [Türkçe](README_tr.md)
 
-<img src="../assets/fastzip-icon.png" width="64" height="64" align="right">
+<img src="../assets/fastzip-icon.svg" width="64" height="64" align="right">
 
 Нативное средство работы с архивами на Rust с GUI и CLI. Сжатие, распаковка, проверка и бенчмарк — всё в одном бинарном файле, без внешних зависимостей для распространённых форматов.
 
@@ -104,9 +104,6 @@ fastzip formats              # Список поддерживаемых рас�
 fastzip backends             # Статус бэкендов
 ```
 
-## Скриншоты
-
-![Главное окно FastZIP](../images/app.png)
 
 ## Сборка из исходников
 

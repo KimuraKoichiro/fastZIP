@@ -2,7 +2,7 @@
 
 [English](../README.md) | [简体中文](README_zh.md) | **日本語** | [한국어](README_ko.md) | [Français](README_fr.md) | [Deutsch](README_de.md) | [Español](README_es.md) | [Italiano](README_it.md) | [Português](README_pt-BR.md) | [Русский](README_ru.md) | [العربية](README_ar.md) | [Türkçe](README_tr.md)
 
-<img src="../assets/fastzip-icon.png" width="64" height="64" align="right">
+<img src="../assets/fastzip-icon.svg" width="64" height="64" align="right">
 
 Rust 製のネイティブアーカイブツール。GUI と CLI を両方備え、圧縮、解凍、テスト、ベンチマークを単一バイナリで実行。一般的な形式では外部依存なし。
 
@@ -104,9 +104,6 @@ fastzip formats              # 対応拡張子の一覧
 fastzip backends             # バックエンドの状態表示
 ```
 
-## スクリーンショット
-
-![FastZIP メイン画面](../images/app.png)
 
 ## ソースからビルド
 

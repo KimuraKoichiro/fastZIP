@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <!-- Deep Pine-Ink Squircle Backdrop -->
+    <linearGradient id="bg-pine" x1="72" y1="36" x2="440" y2="476" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#172d25" />
+      <stop offset="100%" stop-color="#0b1612" />
+    </linearGradient>
+
+    <!-- Top-Center Soft Emerald Ambient Glow -->
+    <radialGradient id="top-glow" cx="256" cy="110" r="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#24b483" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#24b483" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Inner Specular Hairline Border -->
+    <linearGradient id="rim-highlight" x1="120" y1="26" x2="392" y2="486" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9be7c7" stop-opacity="0.28" />
+      <stop offset="50%" stop-color="#4fd1a5" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04" />
+    </linearGradient>
+
+    <!-- Upper Viridian Canopy Gradients -->
+    <linearGradient id="crown-top" x1="150" y1="108" x2="356" y2="238" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" />
+      <stop offset="100%" stop-color="#0f6b50" />
+    </linearGradient>
+    <linearGradient id="crown-left" x1="126" y1="172" x2="256" y2="270" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#127d5d" />
+      <stop offset="100%" stop-color="#0c5a42" />
+    </linearGradient>
+    <linearGradient id="crown-right" x1="256" y1="246" x2="386" y2="172" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#094935" />
+      <stop offset="100%" stop-color="#073828" />
+    </linearGradient>
+
+    <!-- Lower Mineral Paper & Cool Sage Stone Gradients -->
+    <linearGradient id="body-left" x1="126" y1="228" x2="248" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f8fbf9" />
+      <stop offset="100%" stop-color="#dbe6df" />
+    </linearGradient>
+    <linearGradient id="body-right" x1="264" y1="291" x2="386" y2="343" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#b8cfc3" />
+      <stop offset="100%" stop-color="#7e9f90" />
+    </linearGradient>
+
+    <clipPath id="crown-clip">
+      <polygon points="256,98 386,172 256,246 126,172" />
+    </clipPath>
+  </defs>
+
+  <!-- Squircle Container -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#bg-pine)" />
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#top-glow)" />
+  <rect x="26" y="26" width="460" height="460" rx="106" stroke="url(#rim-highlight)" stroke-width="2.5" />
+
+  <!-- Lower Mineral Paper & Cool Sage Archival Monolith -->
+  <polygon points="126,222 248,291 248,412 126,343" fill="url(#body-left)" />
+  <polygon points="264,291 386,222 386,343 264,412" fill="url(#body-right)" />
+
+  <!-- Subtle Engraved Archival Index Lines on Left Lit Facet -->
+  <line x1="152" y1="266" x2="214" y2="301" stroke="#0f6b50" stroke-opacity="0.32" stroke-width="6" stroke-linecap="round" />
+  <line x1="152" y1="296" x2="196" y2="321" stroke="#0f6b50" stroke-opacity="0.32" stroke-width="6" stroke-linecap="round" />
+
+  <!-- Precision Viridian Spine Clasp down the Center Cleft -->
+  <line x1="256" y1="298" x2="256" y2="396" stroke="#38d9a3" stroke-width="6" stroke-linecap="round" />
+
+  <!-- Upper Viridian Canopy Lid -->
+  <polygon points="126,172 256,246 256,270 126,196" fill="url(#crown-left)" />
+  <polygon points="256,246 386,172 386,196 256,270" fill="url(#crown-right)" />
+  <polygon points="256,98 386,172 256,246 126,172" fill="url(#crown-top)" />
+
+  <!-- Crisp Corner Highlight Ridge & Kinetic Diagonal Inlay Groove -->
+  <polyline points="126,172 256,98 386,172" stroke="#9ef0d0" stroke-opacity="0.45" stroke-width="2" stroke-linejoin="round" />
+  <line x1="186" y1="133" x2="326" y2="213" stroke="#d8fff0" stroke-opacity="0.72" stroke-width="6" clip-path="url(#crown-clip)" />
+</svg>

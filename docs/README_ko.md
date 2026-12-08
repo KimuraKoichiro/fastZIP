@@ -2,7 +2,7 @@
 
 [English](../README.md) | [简体中文](README_zh.md) | [日本語](README_ja.md) | **한국어** | [Français](README_fr.md) | [Deutsch](README_de.md) | [Español](README_es.md) | [Italiano](README_it.md) | [Português](README_pt-BR.md) | [Русский](README_ru.md) | [العربية](README_ar.md) | [Türkçe](README_tr.md)
 
-<img src="../assets/fastzip-icon.png" width="64" height="64" align="right">
+<img src="../assets/fastzip-icon.svg" width="64" height="64" align="right">
 
 Rust로 작성된 네이티브 아카이브 도구. GUI와 CLI를 모두 제공하며, 압축, 해제, 테스트, 벤치마크를 단일 바이너리로 실행. 일반 형식은 외부 의존성 없이 작동.
 
@@ -104,9 +104,6 @@ fastzip formats              # 지원 확장자 목록
 fastzip backends             # 백엔드 상태 표시
 ```
 
-## 스크린샷
-
-![FastZIP 메인 화면](../images/app.png)
 
 ## 소스에서 빌드
 

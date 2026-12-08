@@ -1401,9 +1401,10 @@ mod tests {
     fn decodes_gbk_filenames_in_zip_archives() {
         let dir = tempdir().unwrap();
         let archive_path = dir.path().join("gbk.zip");
-        // "文档/测试.txt" encoded in GBK
+        // "文档/测试.txt" encoded in GBK (non-UTF-8 raw bytes inside a legacy ZIP header)
         let gbk_bytes = encoding_rs::GBK.encode("文档/测试.txt").0;
-        let raw_name = unsafe { std::str::from_utf8_unchecked(&gbk_bytes) };
+        let placeholder = b"AAAA/BBBB.txt";
+        assert_eq!(gbk_bytes.len(), placeholder.len());
 
         {
             let file = File::create(&archive_path).unwrap();
@@ -1411,11 +1412,27 @@ mod tests {
             let options =
                 SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
             writer
-                .start_file_from_path(Path::new(raw_name), options)
+                .start_file(std::str::from_utf8(placeholder).unwrap(), options)
                 .unwrap();
             writer.write_all(b"gbk payload").unwrap();
             writer.finish().unwrap();
         }
+
+        // Patch the local file header and central directory filename bytes to raw GBK
+        let mut raw_zip = fs::read(&archive_path).unwrap();
+        let mut replaced = 0usize;
+        let mut i = 0usize;
+        while i + placeholder.len() <= raw_zip.len() {
+            if &raw_zip[i..i + placeholder.len()] == placeholder {
+                raw_zip[i..i + placeholder.len()].copy_from_slice(&gbk_bytes);
+                replaced += 1;
+                i += placeholder.len();
+            } else {
+                i += 1;
+            }
+        }
+        assert_eq!(replaced, 2);
+        fs::write(&archive_path, raw_zip).unwrap();
 
         let backend = NativeBackend;
         let entries = backend

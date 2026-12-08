@@ -63,7 +63,7 @@ jobs:
         run: cargo build --target ${{ matrix.target }}
 
       - name: Test
-        run: cargo test --target ${{ matrix.target }}
+        run: cargo test --workspace --target ${{ matrix.target }}
 
   # Cross-compilation checks (CLI only, no GUI deps)
   cross-check:

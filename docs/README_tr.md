@@ -2,7 +2,7 @@
 
 [English](../README.md) | [简体中文](README_zh.md) | [日本語](README_ja.md) | [한국어](README_ko.md) | [Français](README_fr.md) | [Deutsch](README_de.md) | [Español](README_es.md) | [Italiano](README_it.md) | [Português](README_pt-BR.md) | [Русский](README_ru.md) | [العربية](README_ar.md) | **Türkçe**
 
-<img src="../assets/fastzip-icon.png" width="64" height="64" align="right">
+<img src="../assets/fastzip-icon.svg" width="64" height="64" align="right">
 
 Rust ile yazılmış, GUI ve CLI sunan yerel bir arşiv aracı. Sıkıştırma, çıkarma, test ve benchmark — yaygın formatlar için harici bağımlılık olmadan tek bir binary'de.
 
@@ -104,9 +104,6 @@ fastzip formats              # Desteklenen uzantıları listele
 fastzip backends             # Arka uç durumunu göster
 ```
 
-## Ekran görüntüleri
-
-![FastZIP ana penceresi](../images/app.png)
 
 ## Kaynaktan derleme
 
