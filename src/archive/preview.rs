@@ -5,10 +5,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use bzip2::read::MultiBzDecoder;
 use flate2::read::MultiGzDecoder;
 use lz4_flex::frame::FrameDecoder as Lz4FrameDecoder;
+use lzma_turbo::XzReader;
 use serde::{Deserialize, Serialize};
 use sevenz_turbo::ArchiveReader as SevenZReader;
 use tar::Archive as TarArchive;
-use xz2::read::XzDecoder;
 use zip::ZipArchive;
 use zstd::stream::Decoder as ZstdDecoder;
 
@@ -77,7 +77,7 @@ pub(crate) fn read_entry_preview(
             max_bytes,
         )?,
         ArchiveFormat::TarXz => preview_tar(
-            XzDecoder::new(native::open_archive_input_reader(archive_path)?.0),
+            XzReader::new(native::open_archive_input_reader(archive_path)?.0),
             entry_path,
             max_bytes,
         )?,
@@ -114,7 +114,7 @@ pub(crate) fn read_entry_preview(
         ArchiveFormat::Xz => {
             let (reader, logical_path) = native::open_archive_input_reader(archive_path)?;
             preview_single_file(
-                XzDecoder::new(reader),
+                XzReader::new(reader),
                 &logical_path,
                 ".xz",
                 entry_path,

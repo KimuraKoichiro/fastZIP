@@ -1,14 +1,19 @@
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 
-const HASH_MMAP_THRESHOLD_BYTES: u64 = 256 * 1024;
-const HASH_RAYON_MIN_BYTES: u64 = 4 * 1024 * 1024;
-const HASH_STREAM_BUFFER_BYTES: usize = 1024 * 1024;
+const HASH_SMALL_BUFFER_BYTES: usize = 256 * 1024;
+const HASH_PIPE_SEQ_CHUNK_BYTES: usize = 512 * 1024;
+const HASH_PIPE_BLAKE3_CHUNK_BYTES: usize = 4 * 1024 * 1024;
+const HASH_PIPE_MULTI_CHUNK_BYTES: usize = 2 * 1024 * 1024;
+const HASH_PIPELINE_MIN_BYTES: u64 = 2 * 1024 * 1024;
+const HASH_BLAKE3_RAYON_MIN_CHUNK: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,39 +50,111 @@ fn format_sha256_hex(digest: &[u8]) -> String {
     digest.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-fn try_mmap_hash_file(file: &File) -> Option<memmap2::Mmap> {
-    let len = file.metadata().ok()?.len();
-    if len < HASH_MMAP_THRESHOLD_BYTES {
-        return None;
+fn read_chunk_full(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
     }
-    // SAFETY: File is opened read-only and immutable for the duration of hashing.
-    unsafe { memmap2::Mmap::map(file).ok() }
+    Ok(filled)
+}
+
+fn run_pipelined_chunks(
+    file: &mut File,
+    chunk_bytes: usize,
+    mut on_chunk: impl FnMut(&[u8]),
+) -> io::Result<u64> {
+    let (data_tx, data_rx) = mpsc::sync_channel::<io::Result<(Vec<u8>, usize)>>(2);
+    let (recycle_tx, recycle_rx) = mpsc::sync_channel::<Vec<u8>>(3);
+    for _ in 0..3 {
+        let _ = recycle_tx.send(vec![0u8; chunk_bytes]);
+    }
+
+    let mut total_bytes: u64 = 0;
+    let read_res: io::Result<()> = std::thread::scope(|scope| {
+        let reader_handle = scope.spawn(move || {
+            while let Ok(mut buf) = recycle_rx.recv() {
+                match read_chunk_full(file, &mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if data_tx.send(Ok((buf, n))).is_err() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = data_tx.send(Err(err));
+                        break;
+                    }
+                }
+            }
+        });
+
+        while let Ok(item) = data_rx.recv() {
+            match item {
+                Ok((buf, n)) => {
+                    on_chunk(&buf[..n]);
+                    total_bytes = total_bytes.saturating_add(n as u64);
+                    // Reader drops recycle_rx upon EOF while buffers may remain queued in data_rx.
+                    let _ = recycle_tx.send(buf);
+                }
+                Err(err) => {
+                    drop(recycle_tx);
+                    drop(data_rx);
+                    let _ = reader_handle.join();
+                    return Err(err);
+                }
+            }
+        }
+
+        drop(recycle_tx);
+        let _ = reader_handle.join();
+        Ok(())
+    });
+
+    read_res?;
+    Ok(total_bytes)
 }
 
 pub fn file_checksum(path: &Path, algorithm: HashAlgorithm) -> Result<ChecksumResult> {
     let started = Instant::now();
-    let mut file = File::open(path).with_context(|| format!("Cannot open: {}", path.display()))?;
+    let mut file = crate::archive::native::open_file_sequential(path)
+        .with_context(|| format!("Cannot open: {}", path.display()))?;
+    let file_len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
 
-    if let Some(mmap) = try_mmap_hash_file(&file) {
-        let data = &mmap[..];
-        let total_bytes = data.len() as u64;
-        let hex_digest = match algorithm {
-            HashAlgorithm::Crc32 => format!("{:08x}", crc32fast::hash(data)),
+    if file_len >= HASH_PIPELINE_MIN_BYTES {
+        let (hex_digest, total_bytes) = match algorithm {
+            HashAlgorithm::Crc32 => {
+                let mut hasher = crc32fast::Hasher::new();
+                let total = run_pipelined_chunks(&mut file, HASH_PIPE_SEQ_CHUNK_BYTES, |chunk| {
+                    hasher.update(chunk);
+                })?;
+                (format!("{:08x}", hasher.finalize()), total)
+            }
             HashAlgorithm::Sha256 => {
-                use sha2::Digest;
-                let digest = sha2::Sha256::digest(data);
-                format_sha256_hex(&digest)
+                let mut hasher = sha2::Sha256::new();
+                let total = run_pipelined_chunks(&mut file, HASH_PIPE_SEQ_CHUNK_BYTES, |chunk| {
+                    hasher.update(chunk);
+                })?;
+                (format_sha256_hex(&hasher.finalize()), total)
             }
             HashAlgorithm::Blake3 => {
                 let mut hasher = blake3::Hasher::new();
-                if total_bytes >= HASH_RAYON_MIN_BYTES {
-                    hasher.update_rayon(data);
-                } else {
-                    hasher.update(data);
-                }
-                hasher.finalize().to_hex().to_string()
+                let total =
+                    run_pipelined_chunks(&mut file, HASH_PIPE_BLAKE3_CHUNK_BYTES, |chunk| {
+                        if chunk.len() >= HASH_BLAKE3_RAYON_MIN_CHUNK {
+                            hasher.update_rayon(chunk);
+                        } else {
+                            hasher.update(chunk);
+                        }
+                    })?;
+                (hasher.finalize().to_hex().to_string(), total)
             }
         };
+
         return Ok(ChecksumResult {
             algorithm,
             hex_digest,
@@ -86,7 +163,7 @@ pub fn file_checksum(path: &Path, algorithm: HashAlgorithm) -> Result<ChecksumRe
         });
     }
 
-    let mut buffer = vec![0u8; HASH_STREAM_BUFFER_BYTES];
+    let mut buffer = vec![0u8; HASH_SMALL_BUFFER_BYTES];
     let mut total_bytes: u64 = 0;
 
     match algorithm {
@@ -108,7 +185,6 @@ pub fn file_checksum(path: &Path, algorithm: HashAlgorithm) -> Result<ChecksumRe
             })
         }
         HashAlgorithm::Sha256 => {
-            use sha2::Digest;
             let mut hasher = sha2::Sha256::new();
             loop {
                 let n = file.read(&mut buffer)?;
@@ -132,7 +208,8 @@ pub fn file_checksum(path: &Path, algorithm: HashAlgorithm) -> Result<ChecksumRe
                 if n == 0 {
                     break;
                 }
-                hasher.update(&buffer[..n]);
+                let chunk = &buffer[..n];
+                hasher.update(chunk);
                 total_bytes += n as u64;
             }
             Ok(ChecksumResult {
@@ -146,88 +223,47 @@ pub fn file_checksum(path: &Path, algorithm: HashAlgorithm) -> Result<ChecksumRe
 }
 
 pub fn file_checksums(path: &Path) -> Result<Vec<ChecksumResult>> {
-    use sha2::Digest;
-
     let started = Instant::now();
-    let mut file = File::open(path).with_context(|| format!("Cannot open: {}", path.display()))?;
-
-    if let Some(mmap) = try_mmap_hash_file(&file) {
-        let data = &mmap[..];
-        let total_bytes = data.len() as u64;
-
-        let ((sha_hex, sha_elapsed), (blake_hex, blake_elapsed), (crc_hex, crc_elapsed)) =
-            std::thread::scope(|scope| {
-                let sha_handle = scope.spawn(|| -> (String, Duration) {
-                    let t0 = Instant::now();
-                    let digest = sha2::Sha256::digest(data);
-                    (format_sha256_hex(&digest), t0.elapsed())
-                });
-                let crc_handle = scope.spawn(|| -> (String, Duration) {
-                    let t0 = Instant::now();
-                    let digest = crc32fast::hash(data);
-                    (format!("{digest:08x}"), t0.elapsed())
-                });
-
-                let b0 = Instant::now();
-                let mut b3 = blake3::Hasher::new();
-                if total_bytes >= HASH_RAYON_MIN_BYTES {
-                    b3.update_rayon(data);
-                } else {
-                    b3.update(data);
-                }
-                let blake_res = (b3.finalize().to_hex().to_string(), b0.elapsed());
-
-                let sha_res = sha_handle.join().unwrap_or_else(|_| {
-                    let t0 = Instant::now();
-                    (format_sha256_hex(&sha2::Sha256::digest(data)), t0.elapsed())
-                });
-                let crc_res = crc_handle.join().unwrap_or_else(|_| {
-                    let t0 = Instant::now();
-                    (format!("{:08x}", crc32fast::hash(data)), t0.elapsed())
-                });
-                (sha_res, blake_res, crc_res)
-            });
-
-        return Ok(vec![
-            ChecksumResult {
-                algorithm: HashAlgorithm::Sha256,
-                hex_digest: sha_hex,
-                file_size: total_bytes,
-                elapsed: sha_elapsed,
-            },
-            ChecksumResult {
-                algorithm: HashAlgorithm::Blake3,
-                hex_digest: blake_hex,
-                file_size: total_bytes,
-                elapsed: blake_elapsed,
-            },
-            ChecksumResult {
-                algorithm: HashAlgorithm::Crc32,
-                hex_digest: crc_hex,
-                file_size: total_bytes,
-                elapsed: crc_elapsed,
-            },
-        ]);
-    }
-
-    let mut buffer = vec![0u8; HASH_STREAM_BUFFER_BYTES];
-    let mut total_bytes: u64 = 0;
+    let mut file = crate::archive::native::open_file_sequential(path)
+        .with_context(|| format!("Cannot open: {}", path.display()))?;
+    let file_len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
 
     let mut sha256 = sha2::Sha256::new();
     let mut blake3 = blake3::Hasher::new();
     let mut crc32 = crc32fast::Hasher::new();
 
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
+    let total_bytes = if file_len >= HASH_PIPELINE_MIN_BYTES {
+        run_pipelined_chunks(&mut file, HASH_PIPE_MULTI_CHUNK_BYTES, |chunk| {
+            std::thread::scope(|inner| {
+                let s = &mut sha256;
+                let c = &mut crc32;
+                let h_sha = inner.spawn(move || s.update(chunk));
+                let h_crc = inner.spawn(move || c.update(chunk));
+                if chunk.len() >= HASH_BLAKE3_RAYON_MIN_CHUNK {
+                    blake3.update_rayon(chunk);
+                } else {
+                    blake3.update(chunk);
+                }
+                let _ = h_sha.join();
+                let _ = h_crc.join();
+            });
+        })?
+    } else {
+        let mut buffer = vec![0u8; HASH_SMALL_BUFFER_BYTES];
+        let mut total = 0u64;
+        loop {
+            let n = file.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            let chunk = &buffer[..n];
+            sha256.update(chunk);
+            blake3.update(chunk);
+            crc32.update(chunk);
+            total += n as u64;
         }
-        let chunk = &buffer[..n];
-        sha256.update(chunk);
-        blake3.update(chunk);
-        crc32.update(chunk);
-        total_bytes += n as u64;
-    }
+        total
+    };
 
     let elapsed = started.elapsed();
 
@@ -277,19 +313,24 @@ mod tests {
             assert_eq!(entry.file_size, single.file_size);
         }
 
-        // Verify mmap + multi-core rayon hashing path (>= 256 KiB) matches consistently
-        let big_path = dir.path().join("big_mmap.bin");
-        let big_payload: Vec<u8> = (0..(1024 * 1024))
+        // Verify pipelined sequential hashing path (>= HASH_PIPELINE_MIN_BYTES) matches consistently
+        let big_path = dir.path().join("big_pipelined.bin");
+        let big_payload: Vec<u8> = (0..(4 * 1024 * 1024))
             .map(|i| ((i * 73 + 19) & 0xFF) as u8)
             .collect();
         std::fs::write(&big_path, &big_payload).unwrap();
 
         let big_multi = file_checksums(&big_path).unwrap();
         assert_eq!(big_multi.len(), 3);
-        for entry in big_multi {
+        for entry in &big_multi {
             let single = file_checksum(&big_path, entry.algorithm).unwrap();
             assert_eq!(entry.hex_digest, single.hex_digest);
             assert_eq!(entry.file_size, big_payload.len() as u64);
+            assert_eq!(single.file_size, big_payload.len() as u64);
         }
+        assert_eq!(
+            big_multi[0].hex_digest,
+            "866213f530ea2c9a982972d26b78d60a1a5702a7c0534ecc89b5a3cf3ce24391"
+        );
     }
 }

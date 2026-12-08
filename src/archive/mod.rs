@@ -1,6 +1,6 @@
 pub mod diff;
 mod iso;
-mod native;
+pub(crate) mod native;
 mod parallel_stream;
 pub mod preview;
 mod rar;
@@ -26,6 +26,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use lz4_flex::frame::{
     BlockMode as Lz4BlockMode, BlockSize as Lz4BlockSize, FrameInfo as Lz4FrameInfo,
+};
+use lzma_turbo::xz::CheckType as TurboXzCheck;
+use lzma_turbo::{
+    DEFAULT_BLOCK_SIZE as LZMA_TURBO_DEFAULT_BLOCK_SIZE, LzmaEncProps, XzWriter as TurboXzWriter,
+    encode_xz as turbo_encode_xz,
 };
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -56,8 +61,6 @@ use sevenz_turbo::{
 };
 use tar::Archive as TarArchive;
 use tar::{Builder as TarBuilder, Header as TarHeader, HeaderMode as TarHeaderMode};
-use xz2::stream::{Check as XzCheck, MtStreamBuilder};
-use xz2::write::XzEncoder;
 use zip::AesMode as ZipAesMode;
 use zip::CompressionMethod;
 use zip::DateTime;
@@ -2499,21 +2502,49 @@ where
     Ok(report)
 }
 
-fn create_xz_encoder<W: Write>(writer: W, options: &CompressionOptions) -> Result<XzEncoder<W>> {
-    let thread_count = options.thread_count.max(1);
-    if thread_count > 1 {
-        let mut builder = MtStreamBuilder::new();
-        builder
-            .threads(thread_count)
-            .preset(options.level.xz_level())
-            .check(XzCheck::Crc64);
-        let stream = builder.encoder().with_context(|| {
-            format!("Failed to initialize multithreaded XZ compression with {thread_count} threads")
-        })?;
-        Ok(XzEncoder::new_stream(writer, stream))
-    } else {
-        Ok(XzEncoder::new(writer, options.level.xz_level()))
+fn xz_turbo_profile(level: CompressionLevel) -> (u32, u32, u64, usize) {
+    match level {
+        CompressionLevel::Fastest => (1, 1 * 1024 * 1024, 4 * 1024 * 1024, 16),
+        CompressionLevel::Fast => (3, 4 * 1024 * 1024, 8 * 1024 * 1024, 12),
+        CompressionLevel::Normal => (5, 8 * 1024 * 1024, 16 * 1024 * 1024, 8),
+        CompressionLevel::Maximum => (7, 16 * 1024 * 1024, 32 * 1024 * 1024, 4),
+        CompressionLevel::Ultra => (9, 32 * 1024 * 1024, 64 * 1024 * 1024, 2),
     }
+}
+
+fn create_xz_encoder<W: Write>(
+    writer: W,
+    options: &CompressionOptions,
+    estimated_bytes: Option<u64>,
+) -> Result<TurboXzWriter<W>> {
+    let (sdk_level, dict_size, block_size, max_block_threads) = xz_turbo_profile(options.level);
+    let requested = options.thread_count.max(1) as usize;
+    let block_threads = if requested <= 1 || estimated_bytes.is_some_and(|b| b <= block_size) {
+        1
+    } else if let Some(sz) = estimated_bytes {
+        (ceil_div_u64(sz.max(1), block_size) as usize).clamp(1, requested.min(max_block_threads))
+    } else {
+        requested.min(max_block_threads)
+    };
+    let inner_threads: u32 = if requested > 1 && block_threads.saturating_mul(2) <= requested {
+        2
+    } else {
+        1
+    };
+    let props = LzmaEncProps::new()
+        .with_level(sdk_level)
+        .with_dict_size(dict_size)
+        .with_num_threads(inner_threads);
+    let mut encoder = TurboXzWriter::new(writer, &props)
+        .map_err(|e| anyhow!("Failed to initialize XZ compression: {e:?}"))?;
+    encoder
+        .set_check(TurboXzCheck::Crc64)
+        .map_err(|e| anyhow!("Failed to configure XZ CRC64 check: {e:?}"))?;
+    if block_threads > 1 {
+        encoder.set_block_size(block_size);
+        encoder.set_threads(block_threads);
+    }
+    Ok(encoder)
 }
 
 fn create_zstd_encoder<W: Write>(
@@ -2540,11 +2571,17 @@ fn create_zstd_encoder<W: Write>(
     Ok(encoder)
 }
 
-fn estimate_total_source_bytes(sources: &[PathBuf]) -> u64 {
-    sources
-        .iter()
-        .filter_map(|s| estimate_dir_size(s).ok())
-        .sum()
+fn estimate_total_source_bytes_capped(sources: &[PathBuf], limit: u64) -> u64 {
+    let mut total = 0u64;
+    for s in sources {
+        if let Ok(sz) = estimate_dir_size_capped(s, limit.saturating_sub(total)) {
+            total = total.saturating_add(sz);
+            if total >= limit {
+                return limit;
+            }
+        }
+    }
+    total
 }
 
 fn create_tar_zst_archive<F>(
@@ -2560,7 +2597,7 @@ fn create_tar_zst_archive<F>(
 where
     F: FnMut(u64),
 {
-    let estimated_bytes = estimate_total_source_bytes(sources);
+    let estimated_bytes = estimate_total_source_bytes_capped(sources, 16 * 1024 * 1024);
     let encoder = create_zstd_encoder(
         BufWriter::with_capacity(2 * 1024 * 1024, output_file),
         options,
@@ -2805,8 +2842,8 @@ enum SevenZCompressionStrategy {
 
 #[derive(Debug, Clone)]
 struct PreparedSevenZDirectory {
-    source_path: PathBuf,
     archive_path: String,
+    metadata: fs::Metadata,
 }
 
 #[derive(Debug, Clone)]
@@ -2814,6 +2851,7 @@ struct PreparedSevenZFile {
     source_path: PathBuf,
     archive_path: String,
     input_len: u64,
+    metadata: fs::Metadata,
     strategy: SevenZCompressionStrategy,
 }
 
@@ -2898,11 +2936,8 @@ where
 {
     let mut writer = SevenZWriter::new(output_file).context("Failed to initialize 7Z writer")?;
     writer.set_encrypt_header(options.encrypt_file_names && options.password().is_some());
-    let lzma2_methods = sevenz_lzma2_methods(options);
     let allow_bcj2 = options.password().is_none();
-    let bcj2_methods = sevenz_bcj2_lzma2_methods(options);
     let copy_methods = sevenz_copy_methods(options);
-    writer.set_content_methods(lzma2_methods.clone());
 
     let mut prepared_entries = Vec::new();
     let mut seen_entries = HashSet::new();
@@ -2916,8 +2951,11 @@ where
         let root_name = source
             .file_name()
             .ok_or_else(|| anyhow!("Failed to derive an archive name from {}", source.display()))?;
-        collect_sevenz_entries(
+        let source_canonical = fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
+        collect_sevenz_entries_with_canonical(
             source,
+            &source_canonical,
+            None,
             &PathBuf::from(root_name),
             &mut prepared_entries,
             &mut seen_entries,
@@ -2927,6 +2965,27 @@ where
             should_cancel,
         )?;
     }
+
+    let mut total_solid_lzma2_bytes = 0u64;
+    let mut total_bcj2_bytes = 0u64;
+    for entry in &prepared_entries {
+        if let PreparedSevenZEntry::File(file) = entry {
+            match file.strategy {
+                SevenZCompressionStrategy::SolidLzma2 => {
+                    total_solid_lzma2_bytes =
+                        total_solid_lzma2_bytes.saturating_add(file.input_len);
+                }
+                SevenZCompressionStrategy::SolidBcj2Lzma2 => {
+                    total_bcj2_bytes = total_bcj2_bytes.saturating_add(file.input_len);
+                }
+                SevenZCompressionStrategy::Copy => {}
+            }
+        }
+    }
+
+    let lzma2_methods = sevenz_lzma2_methods(options, total_solid_lzma2_bytes);
+    let bcj2_methods = sevenz_bcj2_lzma2_methods(options, total_bcj2_bytes);
+    writer.set_content_methods(lzma2_methods.clone());
 
     let shared_context = Rc::new(RefCell::new(SharedProgressContext {
         progress,
@@ -2946,8 +3005,8 @@ where
             PreparedSevenZEntry::Directory(directory) => {
                 writer
                     .push_archive_entry::<&[u8]>(
-                        SevenZArchiveEntry::from_path(
-                            directory.source_path,
+                        SevenZArchiveEntry::from_metadata(
+                            &directory.metadata,
                             directory.archive_path,
                         ),
                         None,
@@ -3015,8 +3074,8 @@ where
                     report.files_added += 1;
                     report.input_bytes += file.input_len;
                     solid_batch_bytes = solid_batch_bytes.saturating_add(file.input_len);
-                    solid_entries.push(SevenZArchiveEntry::from_path(
-                        &file.source_path,
+                    solid_entries.push(SevenZArchiveEntry::from_metadata(
+                        &file.metadata,
                         file.archive_path,
                     ));
                     solid_readers.push(SevenZSourceReader::from(SevenZProgressFileReader::new(
@@ -3059,8 +3118,8 @@ where
                     report.files_added += 1;
                     report.input_bytes += file.input_len;
                     bcj2_batch_bytes = bcj2_batch_bytes.saturating_add(file.input_len);
-                    bcj2_entries.push(SevenZArchiveEntry::from_path(
-                        &file.source_path,
+                    bcj2_entries.push(SevenZArchiveEntry::from_metadata(
+                        &file.metadata,
                         file.archive_path,
                     ));
                     bcj2_readers.push(SevenZSourceReader::from(SevenZProgressFileReader::new(
@@ -3093,17 +3152,34 @@ where
     Ok(())
 }
 
-fn sevenz_lzma2_methods(options: &CompressionOptions) -> Vec<SevenZEncoderConfiguration> {
-    let mut lzma2_options = if options.thread_count > 1 {
+fn sevenz_effective_threads(requested_threads: u32, batch_bytes: u64, chunk_size: u64) -> u32 {
+    if requested_threads <= 1 || batch_bytes <= 2 * 1024 * 1024 {
+        return 1;
+    }
+    if batch_bytes <= chunk_size {
+        return requested_threads.min(2);
+    }
+    let needed_blocks = ceil_div_u64(batch_bytes, chunk_size.max(1)) as u32;
+    needed_blocks.saturating_mul(2).clamp(2, requested_threads)
+}
+
+fn sevenz_lzma2_methods(
+    options: &CompressionOptions,
+    batch_bytes: u64,
+) -> Vec<SevenZEncoderConfiguration> {
+    let dict_size = options.level.sevenz_dictionary_size();
+    let chunk_size = (dict_size as u64).saturating_mul(4);
+    let effective_threads = sevenz_effective_threads(options.thread_count, batch_bytes, chunk_size);
+    let mut lzma2_options = if effective_threads > 1 {
         SevenZLzma2Options::from_level_mt(
             options.level.sevenz_level(),
-            options.thread_count.max(1),
-            (options.level.sevenz_dictionary_size() as u64).saturating_mul(4),
+            effective_threads,
+            chunk_size,
         )
     } else {
         SevenZLzma2Options::from_level(options.level.sevenz_level())
     };
-    lzma2_options.set_dictionary_size(options.level.sevenz_dictionary_size());
+    lzma2_options.set_dictionary_size(dict_size);
     let mut methods = vec![lzma2_options.into()];
     if let Some(password) = options.password() {
         methods.insert(
@@ -3114,17 +3190,23 @@ fn sevenz_lzma2_methods(options: &CompressionOptions) -> Vec<SevenZEncoderConfig
     methods
 }
 
-fn sevenz_bcj2_lzma2_methods(options: &CompressionOptions) -> Vec<SevenZEncoderConfiguration> {
-    let mut lzma2_options = if options.thread_count > 1 {
+fn sevenz_bcj2_lzma2_methods(
+    options: &CompressionOptions,
+    batch_bytes: u64,
+) -> Vec<SevenZEncoderConfiguration> {
+    let dict_size = options.level.sevenz_dictionary_size();
+    let chunk_size = (dict_size as u64).saturating_mul(4);
+    let effective_threads = sevenz_effective_threads(options.thread_count, batch_bytes, chunk_size);
+    let mut lzma2_options = if effective_threads > 1 {
         SevenZLzma2Options::from_level_mt(
             options.level.sevenz_level(),
-            options.thread_count.max(1),
-            (options.level.sevenz_dictionary_size() as u64).saturating_mul(4),
+            effective_threads,
+            chunk_size,
         )
     } else {
         SevenZLzma2Options::from_level(options.level.sevenz_level())
     };
-    lzma2_options.set_dictionary_size(options.level.sevenz_dictionary_size());
+    lzma2_options.set_dictionary_size(dict_size);
     vec![
         lzma2_options.into(),
         SevenZEncoderMethod::BCJ2_FILTER.into(),
@@ -3152,8 +3234,38 @@ fn sevenz_copy_methods(options: &CompressionOptions) -> Vec<SevenZEncoderConfigu
     methods
 }
 
-fn collect_sevenz_entries(
+fn dir_entry_canonical_and_meta(
+    parent_canonical: &Path,
+    child: &fs::DirEntry,
+) -> (PathBuf, Option<fs::Metadata>) {
+    let child_path = child.path();
+    let child_name = child.file_name();
+    if let Ok(meta) = child.metadata()
+        && !meta.file_type().is_symlink()
+    {
+        return (parent_canonical.join(child_name), Some(meta));
+    }
+    let canonical = fs::canonicalize(&child_path).unwrap_or(child_path);
+    (canonical, None)
+}
+
+fn is_path_excluded(
+    path_canonical: &Path,
+    excluded_paths: &[PathBuf],
+    excluded_outputs: &[PathBuf],
+) -> bool {
+    excluded_paths
+        .iter()
+        .any(|path| path_canonical == *path || path_canonical.starts_with(path))
+        || excluded_outputs
+            .iter()
+            .any(|path| path_canonical == *path || path_canonical.starts_with(path))
+}
+
+fn collect_sevenz_entries_with_canonical(
     source: &Path,
+    source_canonical: &Path,
+    prefetched_meta: Option<fs::Metadata>,
     archive_path: &Path,
     prepared_entries: &mut Vec<PreparedSevenZEntry>,
     seen_entries: &mut HashSet<String>,
@@ -3163,16 +3275,22 @@ fn collect_sevenz_entries(
     should_cancel: &mut impl FnMut() -> bool,
 ) -> Result<()> {
     ensure_not_canceled(should_cancel)?;
-    if should_skip_compression_path(source, excluded_paths, excluded_outputs) {
+    if is_path_excluded(source_canonical, excluded_paths, excluded_outputs) {
         return Ok(());
     }
 
-    if source.is_dir() {
+    let metadata = match prefetched_meta {
+        Some(meta) if !meta.file_type().is_symlink() => meta,
+        _ => fs::metadata(source)
+            .with_context(|| format!("Failed to inspect {}", source.display()))?,
+    };
+
+    if metadata.is_dir() {
         let entry_name = normalize_tar_entry_path(archive_path)?;
         if seen_entries.insert(format!("dir:{entry_name}")) {
             prepared_entries.push(PreparedSevenZEntry::Directory(PreparedSevenZDirectory {
-                source_path: source.to_path_buf(),
                 archive_path: entry_name,
+                metadata,
             }));
         }
 
@@ -3185,8 +3303,22 @@ fn collect_sevenz_entries(
         for child in children {
             let child_path = child.path();
             let child_name = child.file_name();
-            collect_sevenz_entries(
+            let (child_canonical, child_meta) =
+                dir_entry_canonical_and_meta(source_canonical, &child);
+            if excluded_paths
+                .iter()
+                .any(|path| child_canonical == *path || child_canonical.starts_with(path))
+            {
+                continue;
+            }
+            if excluded_outputs.iter().any(|path| path == &child_canonical) {
+                continue;
+            }
+
+            collect_sevenz_entries_with_canonical(
                 &child_path,
+                &child_canonical,
+                child_meta,
                 &archive_path.join(child_name),
                 prepared_entries,
                 seen_entries,
@@ -3200,7 +3332,7 @@ fn collect_sevenz_entries(
         return Ok(());
     }
 
-    if !source.is_file() {
+    if !metadata.is_file() {
         bail!("Unsupported compression source type: {}", source.display());
     }
 
@@ -3209,14 +3341,12 @@ fn collect_sevenz_entries(
         bail!("Duplicate archive entry name: {entry_name}");
     }
 
-    let input_len = source
-        .metadata()
-        .with_context(|| format!("Failed to inspect {}", source.display()))?
-        .len();
+    let input_len = metadata.len();
     prepared_entries.push(PreparedSevenZEntry::File(PreparedSevenZFile {
         source_path: source.to_path_buf(),
         archive_path: entry_name,
         input_len,
+        metadata,
         strategy: if is_likely_incompressible_path(source) {
             SevenZCompressionStrategy::Copy
         } else if allow_bcj2 && is_x86_executable_path(source) && input_len >= 16 * 1024 {
@@ -3263,7 +3393,7 @@ where
     C: FnMut() -> bool,
 {
     writer.set_content_methods(methods.to_vec());
-    let entry = SevenZArchiveEntry::from_path(&file.source_path, file.archive_path);
+    let entry = SevenZArchiveEntry::from_metadata(&file.metadata, file.archive_path);
     let source_path = file.source_path;
     writer
         .push_archive_entry(
@@ -3310,21 +3440,38 @@ fn is_likely_incompressible_path(path: &Path) -> bool {
     .any(|suffix| file_name.ends_with(suffix))
 }
 
-fn estimate_dir_size(path: &Path) -> Result<u64> {
-    if path.is_file() {
-        return Ok(path.metadata()?.len());
+fn estimate_dir_size_capped(path: &Path, limit: u64) -> Result<u64> {
+    let meta = fs::metadata(path)?;
+    if meta.is_file() {
+        return Ok(meta.len().min(limit));
+    }
+    if !meta.is_dir() {
+        return Ok(0);
     }
     let mut total: u64 = 0;
     for entry in fs::read_dir(path)? {
         let entry = entry?;
-        let entry_path = entry.path();
-        if entry_path.is_file() {
-            total += entry.metadata()?.len();
-        } else if entry_path.is_dir() {
-            total += estimate_dir_size(&entry_path)?;
+        let child_meta = match entry.metadata() {
+            Ok(m) if !m.file_type().is_symlink() => m,
+            _ => fs::metadata(entry.path())?,
+        };
+        if child_meta.is_file() {
+            total = total.saturating_add(child_meta.len());
+        } else if child_meta.is_dir() {
+            total = total.saturating_add(estimate_dir_size_capped(
+                &entry.path(),
+                limit.saturating_sub(total),
+            )?);
+        }
+        if total >= limit {
+            return Ok(limit);
         }
     }
     Ok(total)
+}
+
+fn estimate_dir_size(path: &Path) -> Result<u64> {
+    estimate_dir_size_capped(path, u64::MAX)
 }
 
 fn create_single_file_stream_archive<F>(
@@ -3418,8 +3565,11 @@ where
             }
         }
         CompressionFormat::Xz => {
-            let mut encoder =
-                create_xz_encoder(BufWriter::with_capacity(1024 * 1024, output_file), options)?;
+            let mut encoder = create_xz_encoder(
+                BufWriter::with_capacity(1024 * 1024, output_file),
+                options,
+                Some(input_len),
+            )?;
             copy_stream_unallocated(&mut reader, &mut encoder)
                 .with_context(|| format!("Failed to compress {}", source.display()))?;
             let mut buffered = encoder
@@ -3830,6 +3980,7 @@ where
                 let encoder = create_xz_encoder(
                     BufWriter::with_capacity(1024 * 1024, output_file),
                     &options,
+                    None,
                 )?;
                 let mut builder = TarBuilder::new(encoder);
                 add_sources_to_tar(
@@ -4247,6 +4398,7 @@ fn collect_zip_entries(
     collect_zip_entries_with_canonical(
         source,
         &source_canonical,
+        None,
         archive_path,
         options,
         prepared_directories,
@@ -4261,6 +4413,7 @@ fn collect_zip_entries(
 fn collect_zip_entries_with_canonical(
     source: &Path,
     source_canonical: &Path,
+    prefetched_meta: Option<fs::Metadata>,
     archive_path: &Path,
     options: &CompressionOptions,
     prepared_directories: &mut Vec<PreparedZipDirectory>,
@@ -4271,17 +4424,17 @@ fn collect_zip_entries_with_canonical(
     should_cancel: &mut impl FnMut() -> bool,
 ) -> Result<()> {
     ensure_not_canceled(should_cancel)?;
-    if excluded_paths
-        .iter()
-        .any(|path| source_canonical == path || source_canonical.starts_with(path))
-        || excluded_outputs
-            .iter()
-            .any(|path| source_canonical == path || source_canonical.starts_with(path))
-    {
+    if is_path_excluded(source_canonical, excluded_paths, excluded_outputs) {
         return Ok(());
     }
 
-    if source.is_dir() {
+    let metadata = match prefetched_meta {
+        Some(meta) if !meta.file_type().is_symlink() => meta,
+        _ => fs::metadata(source)
+            .with_context(|| format!("Failed to inspect {}", source.display()))?,
+    };
+
+    if metadata.is_dir() {
         let entry_name = normalize_zip_directory_path(archive_path)?;
         if seen_entries.insert(format!("dir:{entry_name}")) {
             prepared_directories.push(PreparedZipDirectory {
@@ -4298,10 +4451,8 @@ fn collect_zip_entries_with_canonical(
         for child in children {
             let child_path = child.path();
             let child_name = child.file_name();
-            let child_canonical = match child.file_type() {
-                Ok(file_type) if !file_type.is_symlink() => source_canonical.join(&child_name),
-                _ => fs::canonicalize(&child_path).unwrap_or_else(|_| child_path.clone()),
-            };
+            let (child_canonical, child_meta) =
+                dir_entry_canonical_and_meta(source_canonical, &child);
             if excluded_paths
                 .iter()
                 .any(|path| child_canonical == *path || child_canonical.starts_with(path))
@@ -4315,6 +4466,7 @@ fn collect_zip_entries_with_canonical(
             collect_zip_entries_with_canonical(
                 &child_path,
                 &child_canonical,
+                child_meta,
                 &archive_path.join(child_name),
                 options,
                 prepared_directories,
@@ -4328,7 +4480,7 @@ fn collect_zip_entries_with_canonical(
         return Ok(());
     }
 
-    if !source.is_file() {
+    if !metadata.is_file() {
         bail!("Unsupported compression source type: {}", source.display());
     }
 
@@ -4337,10 +4489,7 @@ fn collect_zip_entries_with_canonical(
         bail!("Duplicate archive entry name: {entry_name}");
     }
 
-    let input_len = source
-        .metadata()
-        .with_context(|| format!("Failed to inspect {}", source.display()))?
-        .len();
+    let input_len = metadata.len();
     prepared_files.push(PreparedZipFile {
         source_path: source.to_path_buf(),
         archive_path: entry_name,
@@ -4432,7 +4581,7 @@ fn zip_compression_strategy(
         ZipCompressionMethod::Deflate => (
             requested_threads,
             1024 * 1024,
-            1024 * 1024,
+            2 * 1024 * 1024,
             3usize,
             1024 * 1024,
         ),
@@ -4766,6 +4915,19 @@ where
                     &mut first_error,
                     &cancel_requested,
                 )?;
+                while let Ok(more) = result_rx.try_recv() {
+                    handle_parallel_zip_file_entry_result(
+                        more,
+                        &mut pending_entries,
+                        &mut expected_archive_index,
+                        &mut central_directory_entries,
+                        &mut current_output_offset,
+                        &mut written_files,
+                        &mut output,
+                        &mut first_error,
+                        &cancel_requested,
+                    )?;
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => {}
@@ -4881,6 +5043,7 @@ where
     }
 
     let mut reusable_input = Vec::new();
+    let mut reusable_compressed = Vec::new();
     let mut deflate_compressor = create_zip_whole_buffer_deflate_compressor(options.level)?;
 
     for file in prepared_files {
@@ -4903,7 +5066,11 @@ where
             }
             ZipCompressionMethod::Deflate => (
                 deflate_zip_header_layout(file.input_len),
-                compress_zip_whole_buffer_deflate_bytes(&reusable_input, &mut deflate_compressor)?,
+                compress_zip_whole_buffer_deflate_into(
+                    &reusable_input,
+                    &mut deflate_compressor,
+                    &mut reusable_compressed,
+                )?,
             ),
             ZipCompressionMethod::Zstd => (
                 single_entry_zip_header_layout(file.input_len, ZIP_ZSTD_METHOD_ID),
@@ -5057,6 +5224,7 @@ fn compress_parallel_zip_file_chunk(
     let mut pending_progress = 0u64;
     let mut deflate_compressor = create_zip_whole_buffer_deflate_compressor(level)?;
     let mut reusable_input = Vec::new();
+    let mut reusable_compressed = Vec::new();
 
     for file in chunk.files {
         if cancel_requested.load(Ordering::Relaxed) {
@@ -5081,7 +5249,11 @@ fn compress_parallel_zip_file_chunk(
             }
             ZipCompressionMethod::Deflate => (
                 deflate_zip_header_layout(file.input_len),
-                compress_zip_whole_buffer_deflate_bytes(&reusable_input, &mut deflate_compressor)?,
+                compress_zip_whole_buffer_deflate_into(
+                    &reusable_input,
+                    &mut deflate_compressor,
+                    &mut reusable_compressed,
+                )?,
             ),
             ZipCompressionMethod::Zstd => (
                 single_entry_zip_header_layout(file.input_len, ZIP_ZSTD_METHOD_ID),
@@ -5763,17 +5935,19 @@ fn create_zip_whole_buffer_deflate_compressor(
     Ok(WholeBufferDeflateCompressor::new(compression_level))
 }
 
-fn compress_zip_whole_buffer_deflate_bytes(
+fn compress_zip_whole_buffer_deflate_into(
     input: &[u8],
     compressor: &mut WholeBufferDeflateCompressor,
+    scratch: &mut Vec<u8>,
 ) -> Result<Vec<u8>> {
     let output_capacity = compressor.deflate_compress_bound(input.len());
-    let mut output = vec![0u8; output_capacity];
+    if scratch.len() < output_capacity {
+        scratch.resize(output_capacity, 0);
+    }
     let written = compressor
-        .deflate_compress(input, &mut output)
+        .deflate_compress(input, &mut scratch[..output_capacity])
         .map_err(|error| anyhow!("Failed to compress a ZIP deflate buffer: {error}"))?;
-    output.truncate(written);
-    Ok(output)
+    Ok(scratch[..written].to_vec())
 }
 
 fn compress_zstd_bytes(input: &[u8], level: CompressionLevel) -> Result<Vec<u8>> {
@@ -5794,14 +5968,18 @@ fn compress_bzip2_bytes(input: &[u8], level: CompressionLevel) -> Result<Vec<u8>
 }
 
 fn compress_xz_bytes(input: &[u8], level: CompressionLevel) -> Result<Vec<u8>> {
-    let xz_level = level.xz_level();
-    let mut encoder = XzEncoder::new(Vec::new(), xz_level);
-    encoder
-        .write_all(input)
-        .map_err(|error| anyhow!("Failed to compress a ZIP XZ buffer: {error}"))?;
-    encoder
-        .finish()
-        .map_err(|error| anyhow!("Failed to finalize XZ buffer: {error}"))
+    let (sdk_level, dict_size, _, _) = xz_turbo_profile(level);
+    let props = LzmaEncProps::new()
+        .with_level(sdk_level)
+        .with_dict_size(dict_size)
+        .with_num_threads(1);
+    turbo_encode_xz(
+        input,
+        &props,
+        TurboXzCheck::Crc64,
+        LZMA_TURBO_DEFAULT_BLOCK_SIZE,
+    )
+    .map_err(|error| anyhow!("Failed to compress a ZIP XZ buffer: {error:?}"))
 }
 
 const GZIP_LIBDEFLATER_MAX_BYTES: u64 = 512 * 1024 * 1024;
@@ -6399,6 +6577,7 @@ where
             builder,
             source,
             &source_canonical,
+            None,
             &PathBuf::from(root_name),
             report,
             seen_entries,
@@ -6415,6 +6594,7 @@ fn add_source_to_tar_with_canonical<W, F>(
     builder: &mut TarBuilder<W>,
     source: &Path,
     source_canonical: &Path,
+    prefetched_meta: Option<fs::Metadata>,
     archive_path: &Path,
     report: &mut CompressionReport,
     seen_entries: &mut HashSet<String>,
@@ -6428,17 +6608,17 @@ where
     F: FnMut(u64),
 {
     ensure_not_canceled(should_cancel)?;
-    if excluded_paths
-        .iter()
-        .any(|path| source_canonical == *path || source_canonical.starts_with(path))
-        || excluded_outputs
-            .iter()
-            .any(|path| source_canonical == *path || source_canonical.starts_with(path))
-    {
+    if is_path_excluded(source_canonical, excluded_paths, excluded_outputs) {
         return Ok(());
     }
 
-    if source.is_dir() {
+    let metadata = match prefetched_meta {
+        Some(meta) if !meta.file_type().is_symlink() => meta,
+        _ => fs::metadata(source)
+            .with_context(|| format!("Failed to inspect {}", source.display()))?,
+    };
+
+    if metadata.is_dir() {
         add_tar_directory(builder, source, archive_path, report, seen_entries)?;
 
         let mut children = fs::read_dir(source)
@@ -6450,10 +6630,8 @@ where
         for child in children {
             let child_path = child.path();
             let child_name = child.file_name();
-            let child_canonical = match child.file_type() {
-                Ok(file_type) if !file_type.is_symlink() => source_canonical.join(&child_name),
-                _ => fs::canonicalize(&child_path).unwrap_or_else(|_| child_path.clone()),
-            };
+            let (child_canonical, child_meta) =
+                dir_entry_canonical_and_meta(source_canonical, &child);
             if excluded_paths
                 .iter()
                 .any(|path| child_canonical == *path || child_canonical.starts_with(path))
@@ -6468,6 +6646,7 @@ where
                 builder,
                 &child_path,
                 &child_canonical,
+                child_meta,
                 &archive_path.join(child_name),
                 report,
                 seen_entries,
@@ -6480,13 +6659,14 @@ where
         return Ok(());
     }
 
-    if !source.is_file() {
+    if !metadata.is_file() {
         bail!("Unsupported compression source type: {}", source.display());
     }
 
     add_tar_file(
         builder,
         source,
+        &metadata,
         archive_path,
         report,
         seen_entries,
@@ -6520,6 +6700,7 @@ where
 fn add_tar_file<W, F>(
     builder: &mut TarBuilder<W>,
     source: &Path,
+    metadata: &fs::Metadata,
     archive_path: &Path,
     report: &mut CompressionReport,
     seen_entries: &mut HashSet<String>,
@@ -6535,14 +6716,11 @@ where
         bail!("Duplicate archive entry name: {entry_name}");
     }
 
-    let metadata = source
-        .metadata()
-        .with_context(|| format!("Failed to inspect {}", source.display()))?;
     let input = native::open_file_sequential(source)
         .with_context(|| format!("Failed to open {}", source.display()))?;
 
     let mut header = TarHeader::new_gnu();
-    header.set_metadata_in_mode(&metadata, TarHeaderMode::Complete);
+    header.set_metadata_in_mode(metadata, TarHeaderMode::Complete);
     let mut input = ProgressReader::new(input, progress, should_cancel);
     builder
         .append_data(&mut header, &entry_name, &mut input)

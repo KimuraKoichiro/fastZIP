@@ -23,6 +23,7 @@ use super::parallel_stream::{
 use super::{ArchiveFormat, rar::RarBackend, try_mmap_file};
 
 const ZIP_TEST_SIMD_MAX_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
+const ZIP_TEST_PARALLEL_MIN_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TestReport {
@@ -98,7 +99,6 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
 
 struct PreparedZipTestEntry {
     index: usize,
-    name: String,
     encrypted: bool,
     method: CompressionMethod,
     data_start: u64,
@@ -174,6 +174,7 @@ fn test_zip_parallel_mmap(
     let mut archive = ZipArchive::new(Cursor::new(mmap))
         .with_context(|| format!("Failed to read ZIP archive {}", path.display()))?;
     let mut entries = Vec::with_capacity(archive.len());
+    let mut total_uncompressed = 0u64;
     let password_ref = password.filter(|v| !v.is_empty());
 
     for index in 0..archive.len() {
@@ -183,19 +184,41 @@ fn test_zip_parallel_mmap(
         if raw.is_dir() {
             continue;
         }
+        let uncompressed_size = raw.size();
+        total_uncompressed = total_uncompressed.saturating_add(uncompressed_size);
         entries.push(PreparedZipTestEntry {
             index,
-            name: raw.name().to_string(),
             encrypted: raw.encrypted(),
             method: raw.compression(),
             data_start: raw.data_start(),
             compressed_size: raw.compressed_size(),
-            uncompressed_size: raw.size(),
+            uncompressed_size,
             crc32: raw.crc32(),
         });
     }
 
-    let outcomes: Vec<std::result::Result<u64, String>> = entries
+    let mut report = TestReport::new_empty(path, *format, started);
+    if total_uncompressed <= ZIP_TEST_PARALLEL_MIN_BYTES || entries.len() <= 1 {
+        let mut cached_archive = None::<ZipArchive<Cursor<&[u8]>>>;
+        for entry in &entries {
+            report.entries_tested += 1;
+            match test_single_mmap_zip_entry(mmap, entry, password_ref, &mut cached_archive) {
+                Ok(bytes) => report.bytes_read += bytes,
+                Err((idx, reason)) => {
+                    report.entries_failed += 1;
+                    let name = archive
+                        .by_index_raw(idx)
+                        .map(|raw| raw.name().to_string())
+                        .unwrap_or_else(|_| format!("entry #{idx}"));
+                    report.errors.push(format!("{name}: {reason}"));
+                }
+            }
+        }
+        report.elapsed = started.elapsed();
+        return Ok(report);
+    }
+
+    let outcomes: Vec<std::result::Result<u64, (usize, String)>> = entries
         .into_par_iter()
         .map_init(
             || None::<ZipArchive<Cursor<&[u8]>>>,
@@ -205,14 +228,17 @@ fn test_zip_parallel_mmap(
         )
         .collect();
 
-    let mut report = TestReport::new_empty(path, *format, started);
     for outcome in outcomes {
         report.entries_tested += 1;
         match outcome {
             Ok(bytes) => report.bytes_read += bytes,
-            Err(err) => {
+            Err((idx, reason)) => {
                 report.entries_failed += 1;
-                report.errors.push(err);
+                let name = archive
+                    .by_index_raw(idx)
+                    .map(|raw| raw.name().to_string())
+                    .unwrap_or_else(|_| format!("entry #{idx}"));
+                report.errors.push(format!("{name}: {reason}"));
             }
         }
     }
@@ -226,13 +252,13 @@ fn test_single_mmap_zip_entry<'a>(
     entry: &PreparedZipTestEntry,
     password: Option<&str>,
     cached_archive: &mut Option<ZipArchive<Cursor<&'a [u8]>>>,
-) -> std::result::Result<u64, String> {
+) -> std::result::Result<u64, (usize, String)> {
     thread_local! {
         static TEST_DECOMP: RefCell<(WholeBufferDeflateDecompressor, Vec<u8>, Vec<u8>)> =
             RefCell::new((
                 WholeBufferDeflateDecompressor::new(),
                 Vec::new(),
-                vec![0u8; ARCHIVE_IO_BUF_BYTES],
+                Vec::new(),
             ));
     }
 
@@ -246,17 +272,20 @@ fn test_single_mmap_zip_entry<'a>(
         let start = entry.data_start as usize;
         let end = start
             .checked_add(entry.compressed_size as usize)
-            .ok_or_else(|| format!("{}: entry offset overflow", entry.name))?;
-        let slice = mmap
-            .get(start..end)
-            .ok_or_else(|| format!("{}: ZIP data extends beyond archive EOF", entry.name))?;
+            .ok_or_else(|| (entry.index, "entry offset overflow".to_string()))?;
+        let slice = mmap.get(start..end).ok_or_else(|| {
+            (
+                entry.index,
+                "ZIP data extends beyond archive EOF".to_string(),
+            )
+        })?;
 
         if entry.method == CompressionMethod::Stored {
             if slice.len() as u64 != entry.uncompressed_size {
-                return Err(format!("{}: stored entry size mismatch", entry.name));
+                return Err((entry.index, "stored entry size mismatch".to_string()));
             }
             if crc32fast::hash(slice) != entry.crc32 {
-                return Err(format!("{}: CRC32 checksum mismatch", entry.name));
+                return Err((entry.index, "CRC32 checksum mismatch".to_string()));
             }
             return Ok(entry.uncompressed_size);
         }
@@ -270,12 +299,12 @@ fn test_single_mmap_zip_entry<'a>(
             }
             let written = decompressor
                 .deflate_decompress(slice, &mut out_buf[..required])
-                .map_err(|e| format!("{}: deflate error ({e:?})", entry.name))?;
+                .map_err(|e| (entry.index, format!("deflate error ({e:?})")))?;
             if written != target_len {
-                return Err(format!("{}: decompressed size mismatch", entry.name));
+                return Err((entry.index, "decompressed size mismatch".to_string()));
             }
             if crc32fast::hash(&out_buf[..written]) != entry.crc32 {
-                return Err(format!("{}: CRC32 checksum mismatch", entry.name));
+                return Err((entry.index, "CRC32 checksum mismatch".to_string()));
             }
             Ok(written as u64)
         });
@@ -285,7 +314,7 @@ fn test_single_mmap_zip_entry<'a>(
         Some(archive) => archive,
         None => {
             let parsed = ZipArchive::new(Cursor::new(mmap))
-                .map_err(|e| format!("{}: failed to read ZIP archive: {e}", entry.name))?;
+                .map_err(|e| (entry.index, format!("failed to read ZIP archive: {e}")))?;
             cached_archive.insert(parsed)
         }
     };
@@ -293,11 +322,14 @@ fn test_single_mmap_zip_entry<'a>(
         Some(pw) => local_archive.by_index_decrypt(entry.index, pw.as_bytes()),
         None => local_archive.by_index(entry.index),
     }
-    .map_err(|e| format!("{}: {e}", entry.name))?;
+    .map_err(|e| (entry.index, e.to_string()))?;
 
     TEST_DECOMP.with(|cell| {
         let (_, _, io_buf) = &mut *cell.borrow_mut();
-        read_all(&mut file, io_buf).map_err(|e| format!("{}: {e:#}", entry.name))
+        if io_buf.len() < ARCHIVE_IO_BUF_BYTES {
+            io_buf.resize(ARCHIVE_IO_BUF_BYTES, 0);
+        }
+        read_all(&mut file, io_buf).map_err(|e| (entry.index, format!("{e:#}")))
     })
 }
 
