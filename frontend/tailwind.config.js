@@ -5,6 +5,7 @@ export default {
   theme: {
     extend: {
       colors: {
+        chassis: "var(--surface-chassis)",
         canvas: "var(--surface-canvas)",
         surface: "var(--surface-base)",
         elevated: "var(--surface-elevated)",
@@ -28,13 +29,16 @@ export default {
       fontFamily: {
         sans: [
           "'Bricolage Grotesque Variable'",
-          "'Segoe UI Variable'",
+          "'PingFang SC'",
+          "'HarmonyOS Sans SC'",
           "'Microsoft YaHei UI'",
           "system-ui",
           "sans-serif",
         ],
         display: [
           "'Bricolage Grotesque Variable'",
+          "'PingFang SC'",
+          "'HarmonyOS Sans SC'",
           "'Microsoft YaHei UI'",
           "system-ui",
           "sans-serif",
@@ -49,8 +53,10 @@ export default {
         ],
       },
       boxShadow: {
-        sheet: "0 1px 2px rgba(18, 26, 22, 0.04), 0 8px 24px -6px rgba(18, 26, 22, 0.06)",
-        modal: "0 16px 48px -10px rgba(12, 20, 17, 0.24)",
+        sheet: "0 2px 6px rgba(0, 0, 0, 0.04), 0 18px 44px -16px rgba(0, 0, 0, 0.16)",
+        card: "0 1px 2px rgba(0, 0, 0, 0.05), 0 8px 20px -8px rgba(0, 0, 0, 0.12)",
+        modal: "0 24px 64px -14px rgba(0, 0, 0, 0.42)",
+        "glow-accent": "0 0 28px -6px var(--accent-soft)",
       },
     },
   },

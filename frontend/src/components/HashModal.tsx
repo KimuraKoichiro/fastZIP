@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { motion } from "motion/react";
 import { Check, CheckCircle, Copy, WarningCircle, X } from "@phosphor-icons/react";
 import { tauriInvoke } from "../lib/tauri";
 import { basename, formatBytes, formatDuration } from "../lib/format";
@@ -55,13 +56,17 @@ export default function HashModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[4px] flex items-center justify-center p-4"
       onClick={onClose}
     >
-      <div
-        className="w-full max-w-lg bg-surface border border-line-strong rounded-xl shadow-modal p-6 space-y-5"
+      <motion.div
+        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+        className="w-full max-w-lg bezel-outer rounded-[24px] shadow-modal"
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="bezel-inner rounded-[19px] p-6 space-y-5">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h3 className="text-[16px] font-semibold text-ink-primary">{t("Checksum Verifier")}</h3>
@@ -172,7 +177,8 @@ export default function HashModal({
             </div>
           </div>
         )}
-      </div>
+        </div>
+      </motion.div>
     </div>
   );
 }

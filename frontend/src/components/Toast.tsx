@@ -1,3 +1,4 @@
+import { motion } from "motion/react";
 import { CheckCircle, Info, WarningCircle, X } from "@phosphor-icons/react";
 import { useUIStore } from "../state/uiStore";
 
@@ -20,9 +21,12 @@ export default function Toast() {
           );
 
         return (
-          <div
+          <motion.div
             key={toast.id}
-            className="flex items-center gap-3 bg-surface border border-line-strong rounded-lg px-4 py-3 shadow-modal text-[13px] text-ink-primary"
+            initial={{ opacity: 0, y: 10, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+            className="flex items-center gap-3 bg-surface/95 backdrop-blur-md border border-line-strong rounded-2xl px-4 py-3 shadow-modal text-[13px] text-ink-primary"
           >
             {icon}
             <span className="flex-1 leading-snug break-words">{toast.message}</span>
@@ -46,7 +50,7 @@ export default function Toast() {
             >
               <X size={14} weight="bold" />
             </button>
-          </div>
+          </motion.div>
         );
       })}
     </div>

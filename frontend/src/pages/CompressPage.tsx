@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { motion } from "motion/react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   BookmarkSimple,
@@ -316,7 +317,7 @@ export default function CompressPage() {
             <button
               type="button"
               onClick={browseFiles}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary transition-colors duration-150"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary transition-colors duration-150"
             >
               <FilePlus size={15} />
               <span>{t("Add Files")}</span>
@@ -324,7 +325,7 @@ export default function CompressPage() {
             <button
               type="button"
               onClick={browseFolders}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary transition-colors duration-150"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary transition-colors duration-150"
             >
               <FolderPlus size={15} />
               <span>{t("Add Folders")}</span>
@@ -333,7 +334,7 @@ export default function CompressPage() {
               <button
                 type="button"
                 onClick={clearSources}
-                className="p-2 rounded-lg text-ink-muted hover:text-red-500 hover:bg-hover transition-colors duration-150"
+                className="p-2 rounded-full text-ink-muted hover:text-red-500 hover:bg-hover transition-colors duration-150"
                 title={t("Clear All")}
               >
                 <Trash size={15} />
@@ -344,46 +345,52 @@ export default function CompressPage() {
 
         <div className="flex-1 min-h-0 overflow-auto">
           {sources.length === 0 ? (
-            <div className="h-full min-h-[260px] flex flex-col items-center justify-center p-10 text-center gap-5">
-              <StagingFolioGraphic className="w-52 h-auto" />
-              <div className="space-y-1.5 max-w-sm">
-                <p className="text-[16px] font-semibold text-ink-primary">
-                  {t("No sources staged yet")}
-                </p>
-                <p className="text-[13px] text-ink-secondary leading-relaxed">
-                  {t("Drop files or folders here, or use the buttons above")}
-                </p>
-              </div>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={browseFiles}
-                  className="px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-[13px] font-semibold transition-colors duration-150"
-                >
-                  {t("Add Files")}
-                </button>
-                <button
-                  type="button"
-                  onClick={browseFolders}
-                  className="px-3.5 py-2 text-[13px] font-medium text-ink-primary hover:text-accent-fg transition-colors duration-150"
-                >
-                  {t("Add Folders")}
-                </button>
+            <div className="h-full min-h-[280px] flex items-center justify-center p-6 sm:p-10">
+              <div className="bezel-outer w-full max-w-lg rounded-[26px]">
+                <div className="bezel-inner rounded-[21px] px-8 py-10 flex flex-col items-center justify-center text-center gap-5">
+                  <StagingFolioGraphic className="w-48 h-auto" />
+                  <div className="space-y-1.5 max-w-sm">
+                    <p className="text-[17px] font-semibold tracking-tight text-ink-primary">
+                      {t("No sources staged yet")}
+                    </p>
+                    <p className="text-[13px] text-ink-secondary leading-relaxed">
+                      {t("Drop files or folders here, or use the buttons above")}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={browseFiles}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-accent hover:bg-accent-hover text-white text-[13px] font-semibold shadow-glow-accent transition-colors duration-150 active:scale-[0.98]"
+                    >
+                      <FilePlus size={15} weight="duotone" />
+                      <span>{t("Add Files")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={browseFolders}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary transition-colors duration-150"
+                    >
+                      <FolderPlus size={15} weight="duotone" />
+                      <span>{t("Add Folders")}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           ) : (
-            <div className="bg-surface divide-y divide-line-subtle border-b border-line-subtle">
+            <div className="p-3 space-y-1.5">
               {sources.map((item) => (
                 <div
                   key={item.path}
-                  className="flex items-center gap-3.5 px-6 py-3 hover:bg-hover/60 transition-colors duration-100 group"
+                  className="flex items-center gap-3.5 px-4 py-2.5 rounded-xl bg-surface/65 hover:bg-elevated border border-line-subtle/60 hover:border-line-subtle transition-colors duration-100 group"
                 >
-                  <FileIcon name={item.name} isDir={item.is_dir} size={18} />
+                  <FileIcon name={item.name} isDir={item.is_dir} size={19} />
                   <div className="flex-1 min-w-0">
-                    <div className="text-[14px] font-medium text-ink-primary truncate">
+                    <div className="text-[13.5px] font-medium text-ink-primary truncate">
                       {item.name}
                     </div>
-                    <div className="text-[13px] text-ink-muted truncate" title={item.path}>
+                    <div className="text-[12px] text-ink-muted truncate" title={item.path}>
                       {item.path}
                     </div>
                   </div>
@@ -392,7 +399,7 @@ export default function CompressPage() {
                       {formatBytes(item.size)}
                     </div>
                     {item.is_dir && (
-                      <div className="text-[12px] text-ink-muted">
+                      <div className="text-[11.5px] text-ink-muted">
                         {item.file_count} {t("Files")}
                       </div>
                     )}
@@ -400,14 +407,14 @@ export default function CompressPage() {
                   <button
                     type="button"
                     onClick={() => removeSource(item.path)}
-                    className="opacity-50 group-hover:opacity-100 p-1 text-ink-muted hover:text-red-500 transition-opacity duration-150"
+                    className="opacity-50 group-hover:opacity-100 p-1.5 rounded-full text-ink-muted hover:text-red-500 hover:bg-hover transition-opacity duration-150"
                   >
                     <X size={14} weight="bold" />
                   </button>
                 </div>
               ))}
               {loadingStats && (
-                <div className="px-6 py-3 text-[13px] text-ink-muted animate-pulse">
+                <div className="px-4 py-2.5 text-[13px] text-ink-muted animate-pulse">
                   Calculating directory statistics...
                 </div>
               )}
@@ -584,7 +591,7 @@ export default function CompressPage() {
               </span>
             </div>
 
-            <div className="rounded-lg border border-line-subtle bg-elevated p-2 space-y-2">
+            <div className="rounded-xl border border-line-subtle bg-elevated p-2 space-y-2">
               <div className="grid grid-cols-5 gap-1">
                 {LEVELS.map((lvl, idx) => {
                   const active = level === lvl.value;
@@ -596,13 +603,20 @@ export default function CompressPage() {
                         playTick();
                         setLevel(lvl.value);
                       }}
-                      className={`flex flex-col items-center py-1.5 rounded-md transition-colors duration-150 ${
+                      className={`relative flex flex-col items-center py-1.5 rounded-lg transition-colors duration-150 ${
                         active
-                          ? "bg-surface text-accent-fg shadow-sm font-semibold"
+                          ? "text-accent-fg font-semibold"
                           : "text-ink-secondary hover:text-ink-primary"
                       }`}
                     >
-                      <span className="flex items-center gap-0.5 mb-1">
+                      {active && (
+                        <motion.span
+                          layoutId="compress-level-thumb"
+                          transition={{ type: "spring", stiffness: 460, damping: 34 }}
+                          className="absolute inset-0 rounded-lg bg-surface border border-line-strong shadow-sm"
+                        />
+                      )}
+                      <span className="relative z-10 flex items-center gap-0.5 mb-1">
                         {Array.from({ length: 5 }).map((_, dotIdx) => (
                           <span
                             key={dotIdx}
@@ -616,7 +630,7 @@ export default function CompressPage() {
                           />
                         ))}
                       </span>
-                      <span className="text-[11.5px] leading-none">{t(lvl.labelKey)}</span>
+                      <span className="relative z-10 text-[11.5px] leading-none">{t(lvl.labelKey)}</span>
                     </button>
                   );
                 })}
@@ -992,7 +1006,7 @@ export default function CompressPage() {
             type="button"
             onClick={startCompression}
             disabled={sources.length === 0 || !outputPath.trim() || passwordMismatch}
-            className="w-full inline-flex items-center justify-between gap-2 py-2.5 px-4 rounded-lg bg-accent hover:bg-accent-hover text-white text-[14px] font-semibold disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150 active:scale-[0.98]"
+            className="w-full inline-flex items-center justify-between gap-2 py-2.5 px-5 rounded-full bg-accent hover:bg-accent-hover text-white text-[14px] font-semibold shadow-glow-accent disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed transition-colors duration-150 active:scale-[0.98]"
           >
             <span className="inline-flex items-center gap-2">
               <Play size={15} weight="fill" />

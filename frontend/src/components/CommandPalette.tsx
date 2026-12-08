@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   MagnifyingGlass,
@@ -256,14 +257,18 @@ export default function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-start justify-center pt-[14vh] px-4"
+      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[4px] flex items-start justify-center pt-[14vh] px-4"
       onClick={() => setOpen(false)}
     >
-      <div
-        className="w-full max-w-lg bg-surface border border-line-strong rounded-xl shadow-modal overflow-hidden"
+      <motion.div
+        initial={{ opacity: 0, scale: 0.97, y: -8 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+        className="w-full max-w-lg bezel-outer rounded-[22px] shadow-modal overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
+        <div className="bezel-inner rounded-[17px] overflow-hidden">
         <div className="flex items-center gap-3 px-4 h-12 border-b border-line-subtle">
           <MagnifyingGlass size={16} className="text-ink-muted shrink-0" />
           <input
@@ -292,7 +297,7 @@ export default function CommandPalette() {
                   type="button"
                   onMouseEnter={() => setSelectedIdx(idx)}
                   onClick={item.run}
-                  className={`w-full flex items-center gap-3 px-4 py-2.5 text-left text-[14px] transition-colors duration-100 ${
+                  className={`w-[calc(100%-16px)] mx-2 rounded-xl flex items-center gap-3 px-3.5 py-2.5 text-left text-[14px] transition-colors duration-100 ${
                     active
                       ? "bg-accent-soft text-accent-fg font-medium"
                       : "text-ink-primary hover:bg-hover"
@@ -310,7 +315,8 @@ export default function CommandPalette() {
             })
           )}
         </div>
-      </div>
+        </div>
+      </motion.div>
     </div>
   );
 }

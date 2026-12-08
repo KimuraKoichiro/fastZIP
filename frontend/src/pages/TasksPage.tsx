@@ -46,13 +46,13 @@ export default function TasksPage() {
       <div className="border-b border-line-subtle px-6 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-5">
           <h2 className="text-[16px] font-semibold text-ink-primary">{t("Task Queue")}</h2>
-          <div className="flex rounded-lg border border-line-subtle bg-elevated p-0.5 text-[13px]">
+          <div className="flex rounded-full border border-line-subtle bg-elevated p-0.5 text-[13px]">
             {(["all", "running", "completed", "failed"] as FilterKind[]).map((key) => (
               <button
                 key={key}
                 type="button"
                 onClick={() => setFilter(key)}
-                className={`px-3 py-1 rounded-md font-medium transition-colors duration-150 ${
+                className={`px-3.5 py-1 rounded-full font-medium transition-colors duration-150 ${
                   filter === key
                     ? "bg-surface text-accent-fg shadow-sm font-semibold"
                     : "text-ink-secondary hover:text-ink-primary"
@@ -76,37 +76,40 @@ export default function TasksPage() {
         )}
       </div>
 
-      {/* Hairline-Divided Task Ledger */}
-      <div className="flex-1 min-h-0 overflow-auto">
+      <div className="flex-1 min-h-0 overflow-auto p-6">
         {filtered.length === 0 ? (
-          <div className="max-w-md mx-auto mt-16 px-6 py-10 text-center space-y-5">
-            <QueueHorizonGraphic className="w-52 h-auto mx-auto" />
-            <div className="space-y-1.5">
-              <h3 className="text-[16px] font-semibold text-ink-primary">{t("No tasks yet")}</h3>
-              <p className="text-[14px] text-ink-secondary leading-relaxed">
-                {t("Start an extraction or compression to see live progress here.")}
-              </p>
-            </div>
-            <div className="flex items-center justify-center gap-5 pt-1">
-              <button
-                type="button"
-                onClick={() => setPage("compress")}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-[13px] font-semibold transition-colors duration-150"
-              >
-                <Plus size={15} weight="bold" />
-                <span>{t("Create Archive")}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPage("explorer")}
-                className="text-[13px] font-medium text-ink-primary hover:text-accent-fg transition-colors duration-150"
-              >
-                {t("Explorer")}
-              </button>
+          <div className="h-full min-h-[260px] flex items-center justify-center">
+            <div className="bezel-outer max-w-md w-full rounded-[26px]">
+              <div className="bezel-inner rounded-[21px] px-8 py-10 text-center space-y-5">
+                <QueueHorizonGraphic className="w-48 h-auto mx-auto" />
+                <div className="space-y-1.5">
+                  <h3 className="text-[17px] font-semibold tracking-tight text-ink-primary">{t("No tasks yet")}</h3>
+                  <p className="text-[13px] text-ink-secondary leading-relaxed">
+                    {t("Start an extraction or compression to see live progress here.")}
+                  </p>
+                </div>
+                <div className="flex items-center justify-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setPage("compress")}
+                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-full bg-accent hover:bg-accent-hover text-white text-[13px] font-semibold shadow-glow-accent transition-colors duration-150"
+                  >
+                    <Plus size={15} weight="bold" />
+                    <span>{t("Create Archive")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPage("explorer")}
+                    className="px-4 py-2 rounded-full bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary transition-colors duration-150"
+                  >
+                    {t("Explorer")}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         ) : (
-          <div className="max-w-4xl mx-auto px-6 py-4 divide-y divide-line-subtle">
+          <div className="max-w-4xl mx-auto space-y-3">
             {filtered.map((task) => {
               const pct =
                 task.status === "completed"
@@ -121,7 +124,7 @@ export default function TasksPage() {
                   : task.speedMbps;
 
               return (
-                <div key={task.id} className="py-5 space-y-3">
+                <div key={task.id} className="rounded-2xl border border-line-subtle bg-elevated/45 px-5 py-4 space-y-3">
                   <div className="flex items-start justify-between gap-4">
                     <div className="flex items-center gap-3 min-w-0">
                       <span className="text-[13px] font-semibold text-accent-fg shrink-0">

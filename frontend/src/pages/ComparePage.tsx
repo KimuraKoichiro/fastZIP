@@ -3,7 +3,9 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowsLeftRight,
+  ArrowUpRight,
   Eye,
+  FileArchive,
   FolderOpen,
   GitDiff,
   MagnifyingGlass,
@@ -19,7 +21,7 @@ import { playTick } from "../lib/tactileSound";
 import FileIcon from "../components/FileIcon";
 import type { ArchiveDiffEntry, EntryPreview } from "../types";
 
-const DIFF_ROW_HEIGHT = 40;
+const DIFF_ROW_HEIGHT = 44;
 
 interface DiffLine {
   kind: "same" | "add" | "del";
@@ -32,7 +34,6 @@ function computeLineDiff(leftText: string, rightText: string): DiffLine[] {
   const m = a.length;
   const n = b.length;
 
-  // DP table for clean line-by-line diff
   const dp: Uint16Array[] = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
   for (let i = m - 1; i >= 0; i--) {
     for (let j = n - 1; j >= 0; j--) {
@@ -95,6 +96,7 @@ export default function ComparePage() {
     runDiff,
     openInMemoryDiff,
     closeDiffPreview,
+    reset,
   } = useCompareStore();
 
   const deferredSearch = useDeferredValue(searchQuery);
@@ -140,226 +142,311 @@ export default function ComparePage() {
     return computeLineDiff(lt, rt);
   }, [selectedDiffPath, leftPreview, rightPreview]);
 
-  const totalNetDelta = report
-    ? report.right_total_size - report.left_total_size
-    : 0;
+  const totalNetDelta = report ? report.right_total_size - report.left_total_size : 0;
 
-  const filterTabs: { key: DiffFilter; label: string; count?: number }[] = report
-    ? [
-        {
-          key: "changed",
-          label: t("Changed"),
-          count: report.added_count + report.removed_count + report.modified_count,
-        },
-        { key: "added", label: t("Added"), count: report.added_count },
-        { key: "removed", label: t("Removed"), count: report.removed_count },
-        { key: "modified", label: t("Modified"), count: report.modified_count },
-        { key: "unchanged", label: t("Unchanged"), count: report.unchanged_count },
-        { key: "all", label: t("All"), count: report.entries.length },
-      ]
-    : [];
+  // ── Pre-Diff Sculptural Dual-Bay Drop Stage ──────────────────────────
+  if (!report) {
+    const renderBay = (
+      side: "left" | "right",
+      slotLabel: string,
+      path: string,
+      setPath: (p: string) => void,
+    ) => {
+      const otherPath = side === "left" ? rightPath : leftPath;
+      const quickCandidates = recentArchives.filter((p) => p !== otherPath).slice(0, 4);
 
-  return (
-    <div className="flex-1 min-h-0 flex flex-col bg-surface">
-      {/* Top Dual Archive Selector Header */}
-      <div className="px-6 py-4 border-b border-line-subtle space-y-3 shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-[16px] font-bold font-display text-ink-primary">
-              {t("Archive Diff Studio")}
-            </h1>
-            <p className="text-[13px] text-ink-secondary">
-              {t("Compare entries, size deltas, and text files across two archives without extracting to disk.")}
-            </p>
-          </div>
-
-          <button
-            type="button"
-            disabled={!leftPath || !rightPath || loading}
-            onClick={() => {
-              playTick();
-              runDiff();
-            }}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-[13px] font-semibold disabled:opacity-45 transition-colors duration-150 active:scale-[0.98]"
-          >
-            <Play size={14} weight="fill" />
-            <span>{loading ? t("Comparing...") : t("Compare Archives")}</span>
-          </button>
-        </div>
-
-        {/* Left <-> Right Archive Pickers */}
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2.5">
-          <div className="flex items-center gap-2 min-w-0 rounded-lg border border-line-subtle bg-elevated px-3 py-1.5">
-            <span className="text-[12px] font-semibold text-ink-muted shrink-0">A</span>
-            <input
-              type="text"
-              value={leftPath}
-              onChange={(e) => setLeftPath(e.target.value)}
-              placeholder={t("Baseline archive path...")}
-              className="flex-1 min-w-0 bg-transparent text-[13px] text-ink-primary placeholder:text-ink-muted focus:outline-none truncate"
-            />
-            <button
-              type="button"
-              onClick={() => pickArchive("left")}
-              className="p-1 rounded text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors duration-150"
-              title={t("Open Archive")}
-            >
-              <FolderOpen size={15} />
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              playTick();
-              swapPaths();
-            }}
-            title={t("Swap A and B")}
-            className="justify-self-center p-2 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-ink-secondary hover:text-ink-primary transition-colors duration-150"
-          >
-            <ArrowsLeftRight size={15} />
-          </button>
-
-          <div className="flex items-center gap-2 min-w-0 rounded-lg border border-line-subtle bg-elevated px-3 py-1.5">
-            <span className="text-[12px] font-semibold text-accent-fg shrink-0">B</span>
-            <input
-              type="text"
-              value={rightPath}
-              onChange={(e) => setRightPath(e.target.value)}
-              placeholder={t("Target archive path...")}
-              className="flex-1 min-w-0 bg-transparent text-[13px] text-ink-primary placeholder:text-ink-muted focus:outline-none truncate"
-            />
-            <button
-              type="button"
-              onClick={() => pickArchive("right")}
-              className="p-1 rounded text-ink-secondary hover:text-ink-primary hover:bg-hover transition-colors duration-150"
-              title={t("Open Archive")}
-            >
-              <FolderOpen size={15} />
-            </button>
-          </div>
-        </div>
-
-        {/* Summary & Filter Controls when report loaded */}
-        {report && (
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex flex-wrap rounded-lg border border-line-subtle bg-elevated p-0.5 text-[12.5px]">
-                {filterTabs.map((tab) => (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    onClick={() => {
-                      playTick();
-                      setFilter(tab.key);
-                    }}
-                    className={`px-2.5 py-1 rounded-md font-medium tabular-nums transition-colors duration-150 ${
-                      filter === tab.key
-                        ? "bg-surface text-accent-fg shadow-sm font-semibold"
-                        : "text-ink-secondary hover:text-ink-primary"
-                    }`}
-                  >
-                    {tab.label} {tab.count !== undefined ? `(${tab.count})` : ""}
-                  </button>
-                ))}
-              </div>
-
-              <div className="text-[12.5px] text-ink-secondary tabular-nums flex items-center gap-3">
-                <span>
-                  {formatLabel(report.left_format)} → {formatLabel(report.right_format)}
-                </span>
-                <span
-                  className={
-                    totalNetDelta > 0
-                      ? "text-amber-600 dark:text-amber-400 font-semibold"
-                      : totalNetDelta < 0
-                        ? "text-accent-fg font-semibold"
-                        : "text-ink-muted"
-                  }
-                >
-                  {formatSignedDelta(totalNetDelta)}
-                </span>
-              </div>
-            </div>
-
-            <div className="relative">
-              <MagnifyingGlass
-                size={14}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted"
-              />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={t("Filter entries...")}
-                className="w-52 pl-8 pr-7 py-1.5 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
-              />
-              {searchQuery && (
+      return (
+        <div className="bezel-outer flex-1 flex flex-col">
+          <div className="bezel-inner flex-1 p-6 flex flex-col justify-between gap-5 min-h-[280px]">
+            <div className="flex items-center justify-between">
+              <span
+                className={`px-2.5 py-0.5 rounded-full text-[11.5px] font-semibold ${
+                  side === "left"
+                    ? "bg-elevated text-ink-secondary border border-line-subtle"
+                    : "bg-accent-soft text-accent-fg border border-accent/25"
+                }`}
+              >
+                {slotLabel}
+              </span>
+              {path && (
                 <button
                   type="button"
-                  onClick={() => setSearchQuery("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                  onClick={() => setPath("")}
+                  className="p-1 rounded-full text-ink-muted hover:text-ink-primary hover:bg-elevated transition-colors duration-150"
+                  title={t("Remove")}
                 >
-                  <X size={12} />
+                  <X size={13} />
                 </button>
               )}
             </div>
-          </div>
-        )}
-      </div>
 
-      {/* Main Content Split: Virtualized Diff Ledger + In-Memory Line Diff Drawer */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
-          {error ? (
-            <div className="p-6 max-w-lg mx-auto mt-10 rounded-xl border border-red-500/30 bg-canvas text-center space-y-2">
-              <WarningCircle size={26} className="mx-auto text-red-500" />
-              <p className="text-[13px] text-red-500 break-words">{error}</p>
-            </div>
-          ) : !report ? (
-            <div className="flex-1 min-h-0 flex flex-col items-center justify-center p-10 text-center gap-5">
-              <div className="w-12 h-12 rounded-xl bg-accent-soft text-accent-fg flex items-center justify-center">
-                <GitDiff size={24} weight="duotone" />
-              </div>
-              <div className="space-y-1.5 max-w-md">
-                <p className="text-[16px] font-semibold text-ink-primary">
-                  {t("Select two archives to inspect what changed")}
-                </p>
-                <p className="text-[13px] text-ink-secondary leading-relaxed">
-                  {t("Drop two archives anywhere on the window, or pick versions A and B above.")}
-                </p>
-              </div>
-              {recentArchives.length > 0 && (
-                <div className="space-y-2 max-w-xl">
-                  <div className="text-[12.5px] text-ink-muted">{t("Recent Archives")}</div>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    {recentArchives.slice(0, 6).map((path) => (
-                      <button
-                        key={path}
-                        type="button"
-                        onClick={() => {
-                          playTick();
-                          if (!leftPath) setLeftPath(path);
-                          else if (!rightPath && path !== leftPath) setRightPath(path);
-                          else setLeftPath(path);
-                        }}
-                        title={path}
-                        className="px-3 py-1 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-[12.5px] text-ink-primary transition-colors duration-150 truncate max-w-[200px]"
-                      >
-                        {basename(path)}
-                      </button>
-                    ))}
+            {path ? (
+              <div className="py-4 flex items-center gap-4">
+                <div className="w-12 h-12 rounded-2xl bg-accent-soft flex items-center justify-center shrink-0">
+                  <FileIcon name={basename(path)} isDir={false} size={28} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[16px] font-bold font-display text-ink-primary truncate">
+                    {basename(path)}
                   </div>
+                  <div className="text-[12px] text-ink-muted truncate mt-0.5" title={path}>
+                    {path}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => pickArchive(side)}
+                className="flex-1 rounded-xl border border-dashed border-line-strong bg-canvas/70 hover:bg-elevated/60 hover:border-accent/50 p-6 flex flex-col items-center justify-center gap-2.5 text-center transition-colors duration-150"
+              >
+                <FolderOpen size={26} weight="duotone" className="text-accent-fg" />
+                <div className="text-[13.5px] font-semibold text-ink-primary">
+                  {t("Open Archive")}
+                </div>
+                <div className="text-[12px] text-ink-muted">
+                  {side === "left" ? t("Baseline archive path...") : t("Target archive path...")}
+                </div>
+              </button>
+            )}
+
+            <div className="space-y-2 pt-2 border-t border-line-subtle">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={path}
+                  onChange={(e) => setPath(e.target.value)}
+                  placeholder={
+                    side === "left" ? t("Baseline archive path...") : t("Target archive path...")
+                  }
+                  className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-elevated border border-line-subtle text-[12.5px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
+                />
+                <button
+                  type="button"
+                  onClick={() => pickArchive(side)}
+                  className="px-3 py-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-[12.5px] font-medium text-ink-primary shrink-0"
+                >
+                  {t("Browse...")}
+                </button>
+              </div>
+
+              {!path && quickCandidates.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {quickCandidates.map((cand) => (
+                    <button
+                      key={cand}
+                      type="button"
+                      onClick={() => {
+                        playTick();
+                        setPath(cand);
+                      }}
+                      title={cand}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-elevated hover:bg-hover border border-line-subtle text-[11.5px] text-ink-secondary hover:text-ink-primary transition-colors duration-150 max-w-[190px]"
+                    >
+                      <FileArchive size={12} className="text-accent-fg shrink-0" />
+                      <span className="truncate">{basename(cand)}</span>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
-          ) : filteredEntries.length === 0 ? (
+          </div>
+        </div>
+      );
+    };
+
+    return (
+      <div className="flex-1 min-h-0 overflow-auto p-6 lg:p-10 flex flex-col justify-center">
+        <div className="max-w-5xl mx-auto w-full space-y-6">
+          <div className="text-center space-y-1.5">
+            <h1 className="font-display text-[26px] font-bold tracking-[-0.03em] text-ink-primary">
+              {t("Archive Diff Studio")}
+            </h1>
+            <p className="text-[14px] text-ink-secondary max-w-xl mx-auto">
+              {t(
+                "Compare entries, size deltas, and text files across two archives without extracting to disk.",
+              )}
+            </p>
+          </div>
+
+          <div className="flex flex-col lg:flex-row items-stretch gap-4">
+            {renderBay("left", `A ${t("Baseline")}`, leftPath, setLeftPath)}
+
+            <div className="flex items-center justify-center shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  playTick();
+                  swapPaths();
+                }}
+                title={t("Swap A and B")}
+                className="w-11 h-11 rounded-full bg-elevated hover:bg-hover border border-line-strong text-ink-secondary hover:text-ink-primary shadow-card flex items-center justify-center transition-colors duration-150"
+              >
+                <ArrowsLeftRight size={17} />
+              </button>
+            </div>
+
+            {renderBay("right", `B ${t("Target")}`, rightPath, setRightPath)}
+          </div>
+
+          {error && (
+            <div className="max-w-xl mx-auto rounded-xl border border-red-500/35 bg-red-500/10 px-4 py-2.5 flex items-center gap-2.5 text-[13px] text-red-500">
+              <WarningCircle size={16} className="shrink-0" />
+              <span className="break-words">{error}</span>
+            </div>
+          )}
+
+          <div className="flex justify-center pt-1">
+            <button
+              type="button"
+              disabled={!leftPath || !rightPath || loading}
+              onClick={() => {
+                playTick();
+                runDiff();
+              }}
+              className="group inline-flex items-center gap-3 pl-6 pr-2.5 py-2.5 rounded-full bg-accent hover:bg-accent-hover text-white text-[14px] font-semibold disabled:opacity-45 disabled:cursor-not-allowed transition-colors duration-150 active:scale-[0.98]"
+            >
+              <Play size={15} weight="fill" />
+              <span>{loading ? t("Comparing...") : t("Compare Archives")}</span>
+              <span className="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center transition-transform duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5">
+                <ArrowUpRight size={13} weight="bold" />
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Loaded Diff Workspace ────────────────────────────────────────────
+  const totalChanges = report.added_count + report.removed_count + report.modified_count;
+  const filterTabs: { key: DiffFilter; label: string; count?: number }[] = [
+    { key: "changed", label: t("Changed"), count: totalChanges },
+    { key: "added", label: t("Added"), count: report.added_count },
+    { key: "removed", label: t("Removed"), count: report.removed_count },
+    { key: "modified", label: t("Modified"), count: report.modified_count },
+    { key: "unchanged", label: t("Unchanged"), count: report.unchanged_count },
+    { key: "all", label: t("All"), count: report.entries.length },
+  ];
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {/* Compact Header + Double-Bezel Delta Summary Strip */}
+      <div className="px-5 py-3.5 border-b border-line-subtle bg-surface space-y-3 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
+            <div className="w-8 h-8 rounded-xl bg-accent-soft text-accent-fg flex items-center justify-center shrink-0">
+              <GitDiff size={16} weight="duotone" />
+            </div>
+            <span className="text-[14px] font-semibold text-ink-primary truncate max-w-[220px]">
+              {basename(leftPath)}
+            </span>
+            <span className="text-ink-muted">→</span>
+            <span className="text-[14px] font-semibold text-accent-fg truncate max-w-[220px]">
+              {basename(rightPath)}
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-elevated border border-line-subtle font-mono text-[11px] text-ink-secondary">
+              {formatLabel(report.left_format)} → {formatLabel(report.right_format)}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                playTick();
+                swapPaths();
+                setTimeout(() => useCompareStore.getState().runDiff(), 20);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-elevated hover:bg-hover border border-line-subtle text-[12.5px] font-medium text-ink-secondary hover:text-ink-primary transition-colors duration-150"
+            >
+              <ArrowsLeftRight size={13} />
+              <span>{t("Swap A and B")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                playTick();
+                reset();
+              }}
+              className="px-3 py-1.5 rounded-full bg-elevated hover:bg-hover border border-line-subtle text-[12.5px] font-medium text-ink-secondary hover:text-ink-primary transition-colors duration-150"
+            >
+              {t("New Compare")}
+            </button>
+          </div>
+        </div>
+
+        {/* 3-Column Bento Delta Telemetry + Filters */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap rounded-full border border-line-subtle bg-elevated p-0.5 text-[12px]">
+              {filterTabs.map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => {
+                    playTick();
+                    setFilter(tab.key);
+                  }}
+                  className={`px-3 py-1 rounded-full font-medium tabular-nums transition-colors duration-150 ${
+                    filter === tab.key
+                      ? "bg-surface text-accent-fg shadow-sm font-semibold"
+                      : "text-ink-secondary hover:text-ink-primary"
+                  }`}
+                >
+                  {tab.label} {tab.count !== undefined ? `(${tab.count})` : ""}
+                </button>
+              ))}
+            </div>
+
+            <span
+              className={`px-2.5 py-1 rounded-full bg-elevated border border-line-subtle text-[12px] font-semibold tabular-nums ${
+                totalNetDelta > 0
+                  ? "text-amber-500"
+                  : totalNetDelta < 0
+                    ? "text-accent-fg"
+                    : "text-ink-muted"
+              }`}
+            >
+              {t("Delta")}: {formatSignedDelta(totalNetDelta)}
+            </span>
+          </div>
+
+          <div className="relative">
+            <MagnifyingGlass
+              size={13}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted"
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t("Filter entries...")}
+              className="w-52 pl-8 pr-7 py-1.5 rounded-full bg-elevated border border-line-subtle text-[12.5px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+              >
+                <X size={11} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Main Content Split: Virtualized Diff Rows + Line Diff Drawer */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+          {filteredEntries.length === 0 ? (
             <div className="p-12 text-center text-[14px] text-ink-muted">
               {t("No matching diff entries")}
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-[54px_minmax(0,1fr)_96px_96px_104px_42px] items-center bg-canvas/70 border-b border-line-subtle text-ink-secondary text-[13px] font-medium px-5 h-9 shrink-0">
+              <div className="grid grid-cols-[54px_minmax(0,1fr)_96px_96px_104px_42px] items-center bg-canvas/55 border-b border-line-subtle text-ink-muted text-[12.5px] font-medium px-6 h-9 shrink-0">
                 <div>{t("State")}</div>
                 <div className="px-2">{t("Path")}</div>
                 <div className="px-2 text-right">A</div>
@@ -368,7 +455,7 @@ export default function ComparePage() {
                 <div />
               </div>
 
-              <div ref={scrollRef} className="flex-1 min-h-0 overflow-auto bg-surface">
+              <div ref={scrollRef} className="flex-1 min-h-0 overflow-auto py-1.5">
                 <div
                   style={{
                     height: `${rowVirtualizer.getTotalSize()}px`,
@@ -386,7 +473,7 @@ export default function ComparePage() {
                         : entry.kind === "removed"
                           ? { label: "-", cls: "text-red-500 font-bold" }
                           : entry.kind === "modified"
-                            ? { label: "~", cls: "text-amber-600 dark:text-amber-400 font-bold" }
+                            ? { label: "~", cls: "text-amber-500 font-bold" }
                             : { label: "=", cls: "text-ink-muted" };
 
                     const active = selectedDiffPath === entry.path;
@@ -408,45 +495,49 @@ export default function ComparePage() {
                           height: `${vRow.size}px`,
                           transform: `translateY(${vRow.start}px)`,
                         }}
-                        className={`group grid grid-cols-[54px_minmax(0,1fr)_96px_96px_104px_42px] items-center px-5 border-b border-line-subtle text-[13.5px] transition-colors duration-100 ${
-                          entry.is_dir ? "cursor-default" : "cursor-pointer"
-                        } ${active ? "bg-accent-soft" : "hover:bg-hover/60"}`}
+                        className="px-3 flex items-center"
                       >
-                        <div className={`font-mono text-[14px] ${badge.cls}`}>{badge.label}</div>
-
-                        <div className="px-2 min-w-0 flex items-center gap-2.5">
-                          <FileIcon name={basename(entry.path)} isDir={entry.is_dir} size={16} />
-                          <span className="truncate text-ink-primary" title={entry.path}>
-                            {entry.path}
-                          </span>
-                        </div>
-
-                        <div className="px-2 text-right text-[13px] text-ink-muted tabular-nums truncate">
-                          {entry.left_size !== null ? formatBytes(entry.left_size) : "—"}
-                        </div>
-
-                        <div className="px-2 text-right text-[13px] text-ink-secondary tabular-nums truncate">
-                          {entry.right_size !== null ? formatBytes(entry.right_size) : "—"}
-                        </div>
-
                         <div
-                          className={`px-2 text-right text-[13px] tabular-nums font-medium truncate ${
-                            entry.size_delta > 0
-                              ? "text-amber-600 dark:text-amber-400"
-                              : entry.size_delta < 0
-                                ? "text-accent-fg"
-                                : "text-ink-muted"
-                          }`}
+                          className={`group w-full h-[38px] rounded-xl grid grid-cols-[44px_minmax(0,1fr)_96px_96px_104px_38px] items-center px-3 text-[13px] transition-colors duration-100 ${
+                            entry.is_dir ? "cursor-default" : "cursor-pointer"
+                          } ${active ? "bg-accent-soft" : "hover:bg-elevated/75"}`}
                         >
-                          {entry.is_dir ? "—" : formatSignedDelta(entry.size_delta)}
-                        </div>
+                          <div className={`font-mono text-[14px] ${badge.cls}`}>{badge.label}</div>
 
-                        <div className="flex items-center justify-end">
-                          {!entry.is_dir && (
-                            <span className="opacity-0 group-hover:opacity-100 text-ink-secondary transition-opacity duration-150">
-                              <Eye size={14} />
+                          <div className="px-2 min-w-0 flex items-center gap-2.5">
+                            <FileIcon name={basename(entry.path)} isDir={entry.is_dir} size={17} />
+                            <span className="truncate text-ink-primary" title={entry.path}>
+                              {entry.path}
                             </span>
-                          )}
+                          </div>
+
+                          <div className="px-2 text-right text-[12.5px] text-ink-muted tabular-nums truncate">
+                            {entry.left_size !== null ? formatBytes(entry.left_size) : "—"}
+                          </div>
+
+                          <div className="px-2 text-right text-[12.5px] text-ink-secondary tabular-nums truncate">
+                            {entry.right_size !== null ? formatBytes(entry.right_size) : "—"}
+                          </div>
+
+                          <div
+                            className={`px-2 text-right text-[12.5px] tabular-nums font-medium truncate ${
+                              entry.size_delta > 0
+                                ? "text-amber-500"
+                                : entry.size_delta < 0
+                                  ? "text-accent-fg"
+                                  : "text-ink-muted"
+                            }`}
+                          >
+                            {entry.is_dir ? "—" : formatSignedDelta(entry.size_delta)}
+                          </div>
+
+                          <div className="flex items-center justify-end">
+                            {!entry.is_dir && (
+                              <span className="opacity-0 group-hover:opacity-100 text-ink-secondary transition-opacity duration-150">
+                                <Eye size={14} />
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
                     );
@@ -459,18 +550,21 @@ export default function ComparePage() {
 
         {/* In-Memory Entry Diff Drawer */}
         {selectedDiffPath && (
-          <aside className="w-[460px] shrink-0 border-l border-line-subtle bg-surface flex flex-col min-h-0">
-            <div className="px-5 py-3.5 border-b border-line-subtle flex items-center justify-between gap-3">
+          <aside className="w-[460px] shrink-0 border-l border-line-subtle bg-canvas/55 flex flex-col min-h-0">
+            <div className="px-5 py-3.5 border-b border-line-subtle bg-surface flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-[13.5px] font-semibold text-ink-primary truncate" title={selectedDiffPath}>
+                <div
+                  className="text-[13.5px] font-semibold text-ink-primary truncate"
+                  title={selectedDiffPath}
+                >
                   {basename(selectedDiffPath)}
                 </div>
-                <div className="text-[12px] text-ink-muted truncate">{selectedDiffPath}</div>
+                <div className="text-[11.5px] text-ink-muted truncate">{selectedDiffPath}</div>
               </div>
               <button
                 type="button"
                 onClick={closeDiffPreview}
-                className="p-1.5 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-elevated"
+                className="p-1.5 rounded-full text-ink-muted hover:text-ink-primary hover:bg-elevated"
               >
                 <X size={14} weight="bold" />
               </button>
@@ -482,11 +576,11 @@ export default function ComparePage() {
                   {t("Reading entries from memory...")}
                 </div>
               ) : previewError ? (
-                <div className="p-4 rounded-lg border border-red-500/30 text-[13px] text-red-500 break-words">
+                <div className="p-4 rounded-xl border border-red-500/30 text-[13px] text-red-500 break-words">
                   {previewError}
                 </div>
               ) : lineDiff ? (
-                <div className="font-mono text-[12px] leading-relaxed rounded-lg border border-line-subtle bg-canvas overflow-hidden">
+                <div className="font-mono text-[12px] leading-relaxed rounded-xl border border-line-subtle bg-surface overflow-hidden">
                   {lineDiff.map((ln, idx) => (
                     <div
                       key={idx}
@@ -527,46 +621,50 @@ function BinaryOrImageDiffSummary({
   return (
     <div className="space-y-4 text-[13px]">
       {left && (
-        <div className="space-y-1.5 pb-3 border-b border-line-subtle">
-          <div className="font-semibold text-ink-primary">A ({t("Baseline")})</div>
-          <div className="flex items-center gap-3 text-ink-secondary tabular-nums">
-            <span>{left.total_size !== null ? formatBytes(left.total_size) : "—"}</span>
-            <span className="text-ink-muted">{left.mime_type}</span>
+        <div className="bezel-outer">
+          <div className="bezel-inner p-3.5 space-y-2">
+            <div className="font-semibold text-ink-primary">A ({t("Baseline")})</div>
+            <div className="flex items-center gap-3 text-ink-secondary tabular-nums text-[12.5px]">
+              <span>{left.total_size !== null ? formatBytes(left.total_size) : "—"}</span>
+              <span className="text-ink-muted">{left.mime_type}</span>
+            </div>
+            {left.kind === "image" && left.base64_data && (
+              <img
+                src={`data:${left.mime_type};base64,${left.base64_data}`}
+                alt="A preview"
+                className="max-h-40 rounded-lg border border-line-subtle object-contain bg-canvas"
+              />
+            )}
+            {left.hex_dump && (
+              <pre className="p-2.5 rounded-lg bg-canvas font-mono text-[11px] text-ink-muted overflow-auto max-h-40">
+                {left.hex_dump}
+              </pre>
+            )}
           </div>
-          {left.kind === "image" && left.base64_data && (
-            <img
-              src={`data:${left.mime_type};base64,${left.base64_data}`}
-              alt="A preview"
-              className="max-h-40 rounded-lg border border-line-subtle object-contain bg-canvas"
-            />
-          )}
-          {left.hex_dump && (
-            <pre className="p-2.5 rounded-lg bg-canvas font-mono text-[11px] text-ink-muted overflow-auto max-h-40">
-              {left.hex_dump}
-            </pre>
-          )}
         </div>
       )}
 
       {right && (
-        <div className="space-y-1.5">
-          <div className="font-semibold text-ink-primary">B ({t("Target")})</div>
-          <div className="flex items-center gap-3 text-ink-secondary tabular-nums">
-            <span>{right.total_size !== null ? formatBytes(right.total_size) : "—"}</span>
-            <span className="text-ink-muted">{right.mime_type}</span>
+        <div className="bezel-outer">
+          <div className="bezel-inner p-3.5 space-y-2">
+            <div className="font-semibold text-ink-primary">B ({t("Target")})</div>
+            <div className="flex items-center gap-3 text-ink-secondary tabular-nums text-[12.5px]">
+              <span>{right.total_size !== null ? formatBytes(right.total_size) : "—"}</span>
+              <span className="text-ink-muted">{right.mime_type}</span>
+            </div>
+            {right.kind === "image" && right.base64_data && (
+              <img
+                src={`data:${right.mime_type};base64,${right.base64_data}`}
+                alt="B preview"
+                className="max-h-40 rounded-lg border border-line-subtle object-contain bg-canvas"
+              />
+            )}
+            {right.hex_dump && (
+              <pre className="p-2.5 rounded-lg bg-canvas font-mono text-[11px] text-ink-muted overflow-auto max-h-40">
+                {right.hex_dump}
+              </pre>
+            )}
           </div>
-          {right.kind === "image" && right.base64_data && (
-            <img
-              src={`data:${right.mime_type};base64,${right.base64_data}`}
-              alt="B preview"
-              className="max-h-40 rounded-lg border border-line-subtle object-contain bg-canvas"
-            />
-          )}
-          {right.hex_dump && (
-            <pre className="p-2.5 rounded-lg bg-canvas font-mono text-[11px] text-ink-muted overflow-auto max-h-40">
-              {right.hex_dump}
-            </pre>
-          )}
         </div>
       )}
     </div>

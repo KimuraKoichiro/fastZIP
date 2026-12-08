@@ -71,7 +71,7 @@ export default function PreviewDrawer({
               type="button"
               onClick={() => onExtractOne(targetPath)}
               title={t("Extract this file")}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-accent-soft text-accent-fg text-[12px] font-semibold hover:opacity-90 transition-opacity duration-150"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-accent-soft text-accent-fg text-[12px] font-semibold hover:opacity-90 transition-opacity duration-150"
             >
               <Export size={13} />
               <span>{t("Extract this file")}</span>
@@ -106,23 +106,23 @@ export default function PreviewDrawer({
         )}
 
         {!loading && !error && preview?.kind === "image" && preview.base64_data && (
-          <div className="h-full flex items-center justify-center rounded-lg border border-line-subtle bg-surface p-4">
+          <div className="h-full flex items-center justify-center rounded-2xl border border-line-subtle bg-surface p-4">
             <img
               src={`data:${preview.mime_type};base64,${preview.base64_data}`}
               alt={basename(targetPath)}
-              className="max-w-full max-h-full object-contain rounded"
+              className="max-w-full max-h-full object-contain rounded-lg"
             />
           </div>
         )}
 
         {!loading && !error && preview?.kind === "text" && preview.text_content !== null && (
-          <pre className="text-[12.5px] font-mono leading-relaxed text-ink-primary whitespace-pre-wrap break-words bg-surface border border-line-subtle rounded-lg p-4 select-text">
+          <pre className="text-[12.5px] font-mono leading-relaxed text-ink-primary whitespace-pre-wrap break-words bg-surface border border-line-subtle rounded-2xl p-4 select-text">
             {preview.text_content}
           </pre>
         )}
 
         {!loading && !error && preview?.kind === "binary" && preview.hex_dump && (
-          <pre className="text-[12px] font-mono leading-relaxed text-ink-secondary whitespace-pre bg-surface border border-line-subtle rounded-lg p-4 overflow-x-auto select-text">
+          <pre className="text-[12px] font-mono leading-relaxed text-ink-secondary whitespace-pre bg-surface border border-line-subtle rounded-2xl p-4 overflow-x-auto select-text">
             {preview.hex_dump}
           </pre>
         )}

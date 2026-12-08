@@ -132,10 +132,11 @@ export default function SettingsPage() {
         </h2>
 
         {/* Appearance & Language */}
-        <section className="space-y-5">
+        <section className="bezel-outer rounded-[22px]">
+          <div className="bezel-inner rounded-[17px] p-6 space-y-5">
           <h3 className="text-[16px] font-semibold text-ink-primary">{t("Appearance")}</h3>
 
-          <div className="grid grid-cols-3 rounded-lg border border-line-subtle bg-elevated p-0.5 gap-0.5">
+          <div className="grid grid-cols-3 rounded-full border border-line-subtle bg-elevated p-0.5 gap-0.5">
             {themeOptions.map(({ key, labelKey, Icon }) => {
               const active = theme === key;
               return (
@@ -143,7 +144,7 @@ export default function SettingsPage() {
                   key={key}
                   type="button"
                   onClick={() => changeTheme(key)}
-                  className={`flex items-center justify-center gap-2 py-2 px-3 rounded-md text-[13px] font-medium transition-colors duration-150 ${
+                  className={`flex items-center justify-center gap-2 py-2 px-3 rounded-full text-[13px] font-medium transition-colors duration-150 ${
                     active
                       ? "bg-surface text-accent-fg shadow-sm font-semibold"
                       : "text-ink-secondary hover:text-ink-primary"
@@ -168,7 +169,7 @@ export default function SettingsPage() {
             <select
               value={language}
               onChange={(e) => changeLanguage(e.target.value)}
-              className="px-3 py-2 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary focus:outline-none focus:border-accent sm:w-56 shrink-0"
+              className="px-3.5 py-2 rounded-xl bg-elevated border border-line-subtle text-[13px] text-ink-primary focus:outline-none focus:border-accent sm:w-56 shrink-0"
             >
               {locales.map((loc) => (
                 <option key={loc.code} value={loc.code}>
@@ -177,10 +178,11 @@ export default function SettingsPage() {
               ))}
             </select>
           </div>
+          </div>
         </section>
 
         {/* Workflow Defaults */}
-        <section className="pt-8 border-t border-line-subtle space-y-4">
+        <section className="rounded-2xl border border-line-subtle bg-elevated/35 p-6 space-y-4">
           <h3 className="text-[16px] font-semibold text-ink-primary">{t("Workflow Defaults")}</h3>
 
           <div className="flex items-center justify-between gap-4 py-1">
@@ -268,7 +270,7 @@ export default function SettingsPage() {
         </section>
 
         {/* System Integration */}
-        <section className="pt-8 border-t border-line-subtle space-y-4">
+        <section className="rounded-2xl border border-line-subtle bg-elevated/35 p-6 space-y-4">
           <h3 className="text-[16px] font-semibold text-ink-primary">{t("System Integration")}</h3>
 
           <div className="flex items-center justify-between gap-4 py-1">
@@ -305,7 +307,7 @@ export default function SettingsPage() {
               type="button"
               onClick={checkUpdatesNow}
               disabled={checkingUpdate}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary disabled:opacity-50 transition-colors duration-150"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-elevated hover:bg-hover border border-line-subtle text-[13px] font-medium text-ink-primary disabled:opacity-50 transition-colors duration-150"
             >
               <ArrowsClockwise size={14} className={checkingUpdate ? "animate-spin" : ""} />
               <span>{checkingUpdate ? t("Checking...") : t("Check for Updates Now")}</span>
@@ -314,7 +316,7 @@ export default function SettingsPage() {
         </section>
 
         {/* Compression Engines */}
-        <section className="pt-8 border-t border-line-subtle space-y-4">
+        <section className="rounded-2xl border border-line-subtle bg-elevated/35 p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-[16px] font-semibold text-ink-primary">
               {t("Compression Engines")}
@@ -353,7 +355,7 @@ export default function SettingsPage() {
         </section>
 
         {/* About */}
-        <section className="pt-8 border-t border-line-subtle flex flex-wrap items-center justify-between gap-4 pb-6">
+        <section className="rounded-2xl border border-line-subtle bg-elevated/35 p-6 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3 text-ink-primary">
             <FastZipMark size={28} />
             <div>

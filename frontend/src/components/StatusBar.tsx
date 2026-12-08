@@ -26,8 +26,8 @@ export default function StatusBar() {
   };
 
   return (
-    <footer className="h-7 bg-surface border-t border-line-subtle px-5 flex items-center justify-between text-[12px] text-ink-muted shrink-0">
-      <div className="flex items-center gap-5 min-w-0 tabular-nums">
+    <footer className="relative z-10 h-7 bg-transparent px-4 flex items-center justify-between text-[12px] text-ink-muted shrink-0">
+      <div className="flex items-center gap-4 min-w-0 tabular-nums">
         {activePage === "explorer" && inspection && treeIndex ? (
           <>
             <span className="font-medium text-ink-secondary">
@@ -48,16 +48,14 @@ export default function StatusBar() {
             <span className="text-ink-secondary">
               {sources.length} {t("staged")}
             </span>
-            <span>
-              {formatBytes(sources.reduce((acc, s) => acc + s.size, 0))}
-            </span>
+            <span>{formatBytes(sources.reduce((acc, s) => acc + s.size, 0))}</span>
           </>
         ) : (
           <span className="text-ink-secondary">{t("Ready")}</span>
         )}
       </div>
 
-      <div className="flex items-center gap-5 shrink-0 tabular-nums">
+      <div className="flex items-center gap-4 shrink-0 tabular-nums">
         {systemInfo?.amsi_available && (
           <span className="hidden md:inline text-ink-muted">AMSI</span>
         )}

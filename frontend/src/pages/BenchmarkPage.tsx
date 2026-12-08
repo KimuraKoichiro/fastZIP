@@ -189,12 +189,12 @@ export default function BenchmarkPage() {
 
         <div className="flex flex-wrap items-center gap-2.5">
           {/* Multi-Core vs Single-Core Connected Toggle */}
-          <div className="flex rounded-lg border border-line-subtle bg-elevated p-0.5 text-[13px]">
+          <div className="flex rounded-full border border-line-subtle bg-elevated p-0.5 text-[13px]">
             <button
               type="button"
               disabled={running}
               onClick={() => setMode("multi")}
-              className={`px-3 py-1 rounded-md font-medium transition-colors duration-150 disabled:opacity-50 ${
+              className={`px-3.5 py-1 rounded-full font-medium transition-colors duration-150 disabled:opacity-50 ${
                 mode === "multi"
                   ? "bg-surface text-accent-fg shadow-sm font-semibold"
                   : "text-ink-secondary hover:text-ink-primary"
@@ -206,7 +206,7 @@ export default function BenchmarkPage() {
               type="button"
               disabled={running}
               onClick={() => setMode("single")}
-              className={`px-3 py-1 rounded-md font-medium transition-colors duration-150 disabled:opacity-50 ${
+              className={`px-3.5 py-1 rounded-full font-medium transition-colors duration-150 disabled:opacity-50 ${
                 mode === "single"
                   ? "bg-surface text-accent-fg shadow-sm font-semibold"
                   : "text-ink-secondary hover:text-ink-primary"
@@ -217,14 +217,14 @@ export default function BenchmarkPage() {
           </div>
 
           {/* Payload Size Selector */}
-          <div className="flex rounded-lg border border-line-subtle bg-elevated p-0.5 text-[13px] tabular-nums">
+          <div className="flex rounded-full border border-line-subtle bg-elevated p-0.5 text-[13px] tabular-nums">
             {([4, 8, 16] as const).map((mb) => (
               <button
                 key={mb}
                 type="button"
                 disabled={running}
                 onClick={() => setPayloadMb(mb)}
-                className={`px-2.5 py-1 rounded-md font-medium transition-colors duration-150 disabled:opacity-50 ${
+                className={`px-3 py-1 rounded-full font-medium transition-colors duration-150 disabled:opacity-50 ${
                   payloadMb === mb
                     ? "bg-surface text-accent-fg shadow-sm font-semibold"
                     : "text-ink-secondary hover:text-ink-primary"
@@ -241,13 +241,13 @@ export default function BenchmarkPage() {
               value={outputDir}
               onChange={(e) => setOutputDir(e.target.value)}
               placeholder={t("Auto-cleaned temp folder")}
-              className="w-52 px-3 py-1.5 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
+              className="w-52 px-3.5 py-1.5 rounded-full bg-elevated border border-line-subtle text-[13px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
             />
             <button
               type="button"
               onClick={browseOutput}
               title={t("Output directory (optional)")}
-              className="p-2 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-ink-secondary transition-colors duration-150"
+              className="p-2 rounded-full bg-elevated hover:bg-hover border border-line-subtle text-ink-secondary transition-colors duration-150"
             >
               <FolderOpen size={15} />
             </button>
@@ -257,7 +257,7 @@ export default function BenchmarkPage() {
             <button
               type="button"
               onClick={cancelRun}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[13px] font-semibold transition-colors duration-150"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-red-600 hover:bg-red-700 text-white text-[13px] font-semibold transition-colors duration-150"
             >
               <Stop size={14} weight="fill" />
               <span>{t("Cancel Benchmark")}</span>
@@ -266,7 +266,7 @@ export default function BenchmarkPage() {
             <button
               type="button"
               onClick={startRun}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-accent hover:bg-accent-hover text-white text-[13px] font-semibold transition-colors duration-150 active:scale-[0.98]"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-accent hover:bg-accent-hover text-white text-[13px] font-semibold shadow-glow-accent transition-colors duration-150 active:scale-[0.98]"
             >
               <Play size={14} weight="fill" />
               <span>{t("Run Benchmark")}</span>
@@ -316,7 +316,7 @@ export default function BenchmarkPage() {
                 <button
                   type="button"
                   onClick={startRun}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-accent hover:bg-accent-hover text-white text-[14px] font-semibold transition-colors duration-150 active:scale-[0.98]"
+                  className="inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-accent hover:bg-accent-hover text-white text-[14px] font-semibold shadow-glow-accent transition-colors duration-150 active:scale-[0.98]"
                 >
                   <Play size={15} weight="fill" />
                   <span>{t("Run Benchmark")}</span>
@@ -325,48 +325,54 @@ export default function BenchmarkPage() {
             </div>
 
             <div className="lg:col-span-7 flex items-center justify-center">
-              <BenchmarkCurveGraphic className="w-full max-w-[500px] h-auto" />
+              <div className="bezel-outer w-full max-w-[520px] rounded-[26px]">
+                <div className="bezel-inner rounded-[21px] p-6">
+                  <BenchmarkCurveGraphic className="w-full h-auto" />
+                </div>
+              </div>
             </div>
           </div>
         ) : (
           <div className="px-6 py-6 space-y-6 max-w-6xl mx-auto">
-            {/* Open 3-Column Typographic Metric Ledger (Zero equal boxes) */}
+            {/* Double-Bezel 3-Column Metric Ledger */}
             {kpis && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-line-subtle border-b border-line-subtle pb-6">
-                <div className="sm:pr-6 py-2 sm:py-0">
-                  <div className="text-[13px] font-medium text-ink-secondary">
-                    {t("Fastest Throughput")}
+              <div className="bezel-outer rounded-[22px]">
+                <div className="bezel-inner rounded-[17px] p-5 grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-line-subtle">
+                  <div className="sm:pr-6 py-2 sm:py-0">
+                    <div className="text-[13px] font-medium text-ink-secondary">
+                      {t("Fastest Throughput")}
+                    </div>
+                    <div className="mt-1.5 text-[28px] font-bold font-display tracking-[-0.025em] text-ink-primary tabular-nums leading-none">
+                      {kpis.fastest.speedMbps.toFixed(1)}{" "}
+                      <span className="text-[14px] font-normal text-ink-muted">MB/s</span>
+                    </div>
+                    <div className="mt-2 text-[13px] text-accent-fg font-medium">
+                      {formatLabel(kpis.fastest.format)}, {levelLabel(kpis.fastest.level)}
+                    </div>
                   </div>
-                  <div className="mt-1.5 text-[28px] font-bold font-display tracking-[-0.025em] text-ink-primary tabular-nums leading-none">
-                    {kpis.fastest.speedMbps.toFixed(1)}{" "}
-                    <span className="text-[14px] font-normal text-ink-muted">MB/s</span>
-                  </div>
-                  <div className="mt-2 text-[13px] text-accent-fg font-medium">
-                    {formatLabel(kpis.fastest.format)}, {levelLabel(kpis.fastest.level)}
-                  </div>
-                </div>
 
-                <div className="sm:px-6 py-2 sm:py-0">
-                  <div className="text-[13px] font-medium text-ink-secondary">
-                    {t("Best Ratio")}
+                  <div className="sm:px-6 py-2 sm:py-0">
+                    <div className="text-[13px] font-medium text-ink-secondary">
+                      {t("Best Ratio")}
+                    </div>
+                    <div className="mt-1.5 text-[28px] font-bold font-display tracking-[-0.025em] text-ink-primary tabular-nums leading-none">
+                      {(kpis.smallest.ratio * 100).toFixed(2)}%
+                    </div>
+                    <div className="mt-2 text-[13px] text-ink-secondary font-medium">
+                      {formatLabel(kpis.smallest.format)}, {levelLabel(kpis.smallest.level)}
+                    </div>
                   </div>
-                  <div className="mt-1.5 text-[28px] font-bold font-display tracking-[-0.025em] text-ink-primary tabular-nums leading-none">
-                    {(kpis.smallest.ratio * 100).toFixed(2)}%
-                  </div>
-                  <div className="mt-2 text-[13px] text-ink-secondary font-medium">
-                    {formatLabel(kpis.smallest.format)}, {levelLabel(kpis.smallest.level)}
-                  </div>
-                </div>
 
-                <div className="sm:pl-6 py-2 sm:py-0">
-                  <div className="text-[13px] font-medium text-ink-secondary">
-                    {t("Best Balance")}
-                  </div>
-                  <div className="mt-1.5 text-[26px] font-bold font-display tracking-[-0.025em] text-ink-primary leading-none">
-                    {formatLabel(kpis.balanced.format)} ({levelLabel(kpis.balanced.level)})
-                  </div>
-                  <div className="mt-2 text-[13px] text-ink-secondary tabular-nums">
-                    {kpis.balanced.speedMbps.toFixed(1)} MB/s, {(kpis.balanced.ratio * 100).toFixed(1)}%
+                  <div className="sm:pl-6 py-2 sm:py-0">
+                    <div className="text-[13px] font-medium text-ink-secondary">
+                      {t("Best Balance")}
+                    </div>
+                    <div className="mt-1.5 text-[26px] font-bold font-display tracking-[-0.025em] text-ink-primary leading-none">
+                      {formatLabel(kpis.balanced.format)} ({levelLabel(kpis.balanced.level)})
+                    </div>
+                    <div className="mt-2 text-[13px] text-ink-secondary tabular-nums">
+                      {kpis.balanced.speedMbps.toFixed(1)} MB/s, {(kpis.balanced.ratio * 100).toFixed(1)}%
+                    </div>
                   </div>
                 </div>
               </div>
@@ -376,13 +382,13 @@ export default function BenchmarkPage() {
             {rows.length > 0 && (
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="flex rounded-lg border border-line-subtle bg-elevated p-0.5 text-[13px]">
+                  <div className="flex rounded-full border border-line-subtle bg-elevated p-0.5 text-[13px]">
                     {(["compressible", "incompressible", "all"] as const).map((k) => (
                       <button
                         key={k}
                         type="button"
                         onClick={() => setKindFilter(k)}
-                        className={`px-3 py-1 rounded-md font-medium transition-colors duration-150 ${
+                        className={`px-3.5 py-1 rounded-full font-medium transition-colors duration-150 ${
                           kindFilter === k
                             ? "bg-surface text-accent-fg shadow-sm font-semibold"
                             : "text-ink-secondary hover:text-ink-primary"
@@ -400,7 +406,7 @@ export default function BenchmarkPage() {
                   <select
                     value={sortBy}
                     onChange={(e) => setSortBy(e.target.value as "speed" | "ratio" | "format")}
-                    className="px-3 py-1.5 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-secondary focus:outline-none focus:border-accent"
+                    className="px-3.5 py-1.5 rounded-full bg-elevated border border-line-subtle text-[13px] text-ink-secondary focus:outline-none focus:border-accent"
                   >
                     <option value="speed">{t("Sort by speed")}</option>
                     <option value="ratio">{t("Sort by ratio")}</option>

@@ -71,13 +71,13 @@ export default function LogsPage() {
       <div className="border-b border-line-subtle px-6 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-5 flex-wrap">
           <h2 className="text-[16px] font-semibold text-ink-primary">{t("Activity Logs")}</h2>
-          <div className="flex rounded-lg border border-line-subtle bg-elevated p-0.5 text-[13px]">
+          <div className="flex rounded-full border border-line-subtle bg-elevated p-0.5 text-[13px]">
             {(["all", "info", "success", "warn", "error"] as const).map((lvl) => (
               <button
                 key={lvl}
                 type="button"
                 onClick={() => setLevelFilter(lvl)}
-                className={`px-2.5 py-1 rounded-md font-medium transition-colors duration-150 ${
+                className={`px-3 py-1 rounded-full font-medium transition-colors duration-150 ${
                   levelFilter === lvl
                     ? "bg-surface text-accent-fg shadow-sm font-semibold"
                     : "text-ink-secondary hover:text-ink-primary"
@@ -100,7 +100,7 @@ export default function LogsPage() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t("Search logs...")}
-              className="w-48 pl-8 pr-7 py-1.5 rounded-lg bg-elevated border border-line-subtle text-[13px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
+              className="w-52 pl-8 pr-7 py-1.5 rounded-full bg-elevated border border-line-subtle text-[13px] text-ink-primary placeholder:text-ink-muted focus:outline-none focus:border-accent"
             />
             {search && (
               <button

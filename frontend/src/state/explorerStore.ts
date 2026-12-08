@@ -11,7 +11,7 @@ import type {
   TestReport,
 } from "../types";
 
-export type ExplorerViewMode = "tree" | "flat" | "xray";
+export type ExplorerViewMode = "tree" | "grid" | "flat" | "xray";
 export type SortField = "name" | "size" | "packed" | "ratio";
 export type SortDir = "asc" | "desc";
 
@@ -124,7 +124,17 @@ export const useExplorerStore = create<ExplorerState>()((set, get) => ({
       });
 
       const treeIndex = buildArchiveTreeIndex(entries);
-      set({ entries, treeIndex, loading: false, needsPassword: false, passwordError: "" });
+      const rootItems = treeIndex.byFolder.get("") ?? [];
+      const autoFolder =
+        rootItems.length === 1 && rootItems[0].isDir ? rootItems[0].fullPath : "";
+      set({
+        entries,
+        treeIndex,
+        currentFolder: autoFolder,
+        loading: false,
+        needsPassword: false,
+        passwordError: "",
+      });
       useUIStore.getState().addRecentArchive(path);
       useLogStore
         .getState()
@@ -159,9 +169,15 @@ export const useExplorerStore = create<ExplorerState>()((set, get) => ({
         encoding,
       });
       const treeIndex = buildArchiveTreeIndex(entries);
+      const rootItems = treeIndex.byFolder.get("") ?? [];
+      const nextFolder =
+        state.currentFolder === "" && rootItems.length === 1 && rootItems[0].isDir
+          ? rootItems[0].fullPath
+          : state.currentFolder;
       set({
         entries,
         treeIndex,
+        currentFolder: nextFolder,
         password,
         encoding,
         loading: false,

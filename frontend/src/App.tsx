@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { useTheme } from "./hooks/useTheme";
 import { useGlobalTaskEvents } from "./hooks/useGlobalTaskEvents";
 import { useGlobalDragDrop } from "./hooks/useGlobalDragDrop";
@@ -69,7 +70,18 @@ function AppShell() {
 
   return (
     <Layout>
-      {renderPage()}
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={activePage}
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -4 }}
+          transition={{ duration: 0.16, ease: [0.32, 0.72, 0, 1] }}
+          className="flex-1 min-h-0 flex flex-col overflow-hidden"
+        >
+          {renderPage()}
+        </motion.div>
+      </AnimatePresence>
       <UpdateDialog />
     </Layout>
   );
