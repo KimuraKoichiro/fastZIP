@@ -40,7 +40,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 libc = "0.2"
 
 [target.'cfg(windows)'.build-dependencies]
-winres = "0.1"
+tauri-winres = "0.3"
 
 [dev-dependencies]
 criterion = "0.8"
