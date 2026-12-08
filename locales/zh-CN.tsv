@@ -239,3 +239,65 @@ Select files or folders to archive	选择要打包的文件或文件夹
 Sort by speed	按速度排序
 Sort by ratio	按压缩比排序
 Sort by format	按格式排序
+Compare	对比
+Compare Archives	归档对比
+Archive Diff Studio	归档差异对比工作台
+Compare entries, size deltas, and text files across two archives without extracting to disk.	免解压对比两个压缩包的条目变化、体积增减与文本行差异。
+Comparing...	正在对比...
+Baseline archive path...	基线压缩包 A 路径...
+Target archive path...	目标压缩包 B 路径...
+Swap A and B	交换 A 与 B
+Changed	有变更
+Added	新增
+Removed	移除
+Modified	已修改
+Unchanged	未变更
+Filter entries...	筛选条目...
+Select two archives to inspect what changed	选择两个压缩包查看版本差异
+Drop two archives anywhere on the window, or pick versions A and B above.	可一次拖入两个压缩包，或在上方选择 A/B 版本。
+No matching diff entries	没有匹配的差异条目
+State	状态
+Path	路径
+Delta	增量
+Reading entries from memory...	正在从内存读取条目内容...
+Baseline	基线
+Target	目标
+Collect Shelf	暂存托盘
+Pack Shelf	立即打包
+X-Ray Sunburst	X 光旭日透视图
+X-Ray Storage Lens	X 光存储透镜
+Category	按类型
+Savings Heat	按省空间热力
+more items	个更多项
+saved	节省
+directory	目录
+Click any folder ring to zoom in, or click a file slice to preview in memory.	点击任意目录扇区下钻缩放，或点击文件切片直接内存预览。
+Viridian slices compress tightly; terracotta slices are near-incompressible.	翠绿扇区表示压缩率高；赤陶色扇区代表接近不可压缩数据。
+Heaviest Items Here	当前层级最大开销
+Bloat & Junk Radar	冗余与垃圾雷达
+Detected OS metadata entries inside this archive:	检测到压缩包内的系统冗余元数据：
+Clean Extract (Skip Junk)	纯净解压（自动跳过冗余）
+No macOS resource forks or Windows thumbnail caches detected.	未发现 macOS 资源分支或 Windows 缩略图缓存垃圾。
+Nested archives inside	内置嵌套压缩包
+Intent Recipes	场景配方
+Simple View	精简视图
+Fine-Tune Parameters	高级微调参数
+Universal Share	通用分享
+Maximum Vault	极限归档
+Warp Backup	极速多核备份
+Clean Code Drop	纯净代码分发
+Skip build artifacts	自动排除构建产物
+Speed ↔ Size Dial	速度 ↔ 体积刻度盘
+Peak throughput	极致吞吐优先
+Smallest footprint	极致体积优先
+Live Pareto Frontier	实时帕累托前沿图
+Points on the viridian ridge achieve maximum speed for their compression savings. Click any point to apply.	翠绿前沿线上的点代表相同压缩率下吞吐最高的编码器组合；点击任意点可一键应用到压缩工坊。
+Use Recipe in Compress	应用此配方去压缩
+Throughput (MB/s)	吞吐量 (MB/s)
+Space Saved (%)	节省空间 (%)
+Add to Collect Shelf	加入暂存托盘
+Staged	已暂存
+Tactile Sound Cues	界面微触感音效
+Tactile interface sound cues	启用轻触微反馈音效
+On	开启
+Off	关闭

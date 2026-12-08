@@ -12,12 +12,15 @@ import {
   Sun,
   ShieldCheck,
   ClockCounterClockwise,
+  GitDiff,
+  SpeakerHigh,
 } from "@phosphor-icons/react";
 import { useUIStore } from "../state/uiStore";
 import { useExplorerStore } from "../state/explorerStore";
 import { useSettingsStore } from "../state/settingsStore";
 import { useI18n } from "../hooks/useI18n";
 import { tauriInvoke } from "../lib/tauri";
+import { isSoundEnabled, setSoundEnabled, playTick } from "../lib/tactileSound";
 import { ARCHIVE_EXTENSIONS, basename } from "../lib/format";
 import type { ThemeMode } from "../types";
 
@@ -109,6 +112,17 @@ export default function CommandPalette() {
         },
       },
       {
+        id: "act-sound",
+        label: `${t("Tactile Sound Cues")}: ${isSoundEnabled() ? t("On") : t("Off")}`,
+        Icon: SpeakerHigh,
+        run: () => {
+          const next = !isSoundEnabled();
+          setSoundEnabled(next);
+          if (next) playTick();
+          close();
+        },
+      },
+      {
         id: "nav-explorer",
         label: t("Explorer"),
         hint: "Ctrl+1",
@@ -129,9 +143,19 @@ export default function CommandPalette() {
         },
       },
       {
+        id: "nav-compare",
+        label: t("Compare Archives"),
+        hint: "Ctrl+3",
+        Icon: GitDiff,
+        run: () => {
+          close();
+          setPage("compare");
+        },
+      },
+      {
         id: "nav-files",
         label: t("File Manager"),
-        hint: "Ctrl+3",
+        hint: "Ctrl+4",
         Icon: HardDrives,
         run: () => {
           close();
@@ -141,7 +165,7 @@ export default function CommandPalette() {
       {
         id: "nav-tasks",
         label: t("Tasks"),
-        hint: "Ctrl+4",
+        hint: "Ctrl+5",
         Icon: ListChecks,
         run: () => {
           close();
@@ -151,7 +175,7 @@ export default function CommandPalette() {
       {
         id: "nav-benchmark",
         label: t("Benchmark"),
-        hint: "Ctrl+5",
+        hint: "Ctrl+6",
         Icon: Gauge,
         run: () => {
           close();
@@ -161,7 +185,7 @@ export default function CommandPalette() {
       {
         id: "nav-logs",
         label: t("Logs"),
-        hint: "Ctrl+6",
+        hint: "Ctrl+7",
         Icon: TerminalWindow,
         run: () => {
           close();
@@ -171,7 +195,7 @@ export default function CommandPalette() {
       {
         id: "nav-settings",
         label: t("Settings"),
-        hint: "Ctrl+7",
+        hint: "Ctrl+8",
         Icon: GearSix,
         run: () => {
           close();

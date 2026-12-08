@@ -4,6 +4,7 @@ import StatusBar from "./StatusBar";
 import Toast from "./Toast";
 import CommandPalette from "./CommandPalette";
 import DragDropOverlay from "./DragDropOverlay";
+import CollectShelf from "./CollectShelf";
 
 export default function Layout({ children }: { children: ReactNode }) {
   return (
@@ -13,6 +14,7 @@ export default function Layout({ children }: { children: ReactNode }) {
         {children}
       </main>
       <StatusBar />
+      <CollectShelf />
       <CommandPalette />
       <DragDropOverlay />
       <Toast />

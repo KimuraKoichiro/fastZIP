@@ -9,9 +9,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::archive::service::ArchiveInspection;
 use crate::archive::test::TestReport;
 use crate::archive::{
-    ArchiveEntry, ArchiveService, BackendStatus, CompressionFormat, CompressionOptions,
-    EntryPreview, ExtractOptions, ExtractPathPlan, OverwriteMode, resolve_excluded_paths,
-    suggested_extract_output_dir,
+    ArchiveDiffReport, ArchiveEntry, ArchiveService, BackendStatus, CompressionFormat,
+    CompressionOptions, EntryPreview, ExtractOptions, ExtractPathPlan, OverwriteMode,
+    resolve_excluded_paths, suggested_extract_output_dir,
 };
 use crate::encoding::FilenameEncoding;
 
@@ -176,6 +176,32 @@ pub async fn test_archive(
     })
     .await
     .map_err(|e| format!("Test task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn diff_archives(
+    state: State<'_, AppState>,
+    left_path: PathBuf,
+    right_path: PathBuf,
+    left_password: Option<String>,
+    right_password: Option<String>,
+    encoding: Option<FilenameEncoding>,
+) -> Result<ArchiveDiffReport, String> {
+    let service = state.service.clone();
+    let encoding = encoding.unwrap_or(FilenameEncoding::Auto);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::archive::diff::diff_archives(
+            &service,
+            &left_path,
+            &right_path,
+            left_password.as_deref(),
+            right_password.as_deref(),
+            encoding,
+        )
+        .map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| format!("Diff task failed: {e}"))?
 }
 
 #[tauri::command]

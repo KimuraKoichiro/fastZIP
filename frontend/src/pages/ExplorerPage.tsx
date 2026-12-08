@@ -1,7 +1,8 @@
-import { useDeferredValue, useMemo, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  Aperture,
   ArrowLeft,
   ArrowUp,
   CaretDown,
@@ -12,6 +13,7 @@ import {
   FileArchive,
   Fingerprint,
   FolderOpen,
+  GitDiff,
   ListBullets,
   LockKey,
   MagnifyingGlass,
@@ -23,11 +25,13 @@ import {
 } from "@phosphor-icons/react";
 import { ArchivePrismGraphic } from "../components/StudioArtwork";
 import { useExplorerStore, type SortField } from "../state/explorerStore";
+import { useCompareStore } from "../state/compareStore";
 import { useUIStore } from "../state/uiStore";
 import { useTaskStore } from "../state/taskStore";
 import { useSettingsStore } from "../state/settingsStore";
 import { useI18n } from "../hooks/useI18n";
 import { tauriInvoke } from "../lib/tauri";
+import { playTick } from "../lib/tactileSound";
 import {
   ARCHIVE_EXTENSIONS,
   basename,
@@ -43,6 +47,7 @@ import HashModal from "../components/HashModal";
 import PasswordPromptModal from "../components/explorer/PasswordPromptModal";
 import ExtractModal, { type ExtractDialogConfig } from "../components/explorer/ExtractModal";
 import PreviewDrawer from "../components/explorer/PreviewDrawer";
+import ArchiveSunburst from "../components/explorer/ArchiveSunburst";
 import type { FilenameEncoding } from "../types";
 
 const ENTRY_ROW_HEIGHT = 40;
@@ -104,6 +109,7 @@ export default function ExplorerPage() {
   const [extractOverridePaths, setExtractOverridePaths] = useState<string[] | null>(null);
   const [hashModalOpen, setHashModalOpen] = useState(false);
   const [previewTargetPath, setPreviewTargetPath] = useState<string | null>(null);
+  const [focusedPath, setFocusedPath] = useState<string | null>(null);
 
   const deferredSearch = useDeferredValue(searchQuery);
   const tableScrollRef = useRef<HTMLDivElement>(null);
@@ -248,6 +254,72 @@ export default function ExplorerPage() {
   };
 
   const breadcrumbs = currentFolder ? currentFolder.split("/").filter(Boolean) : [];
+
+  // Spacebar QuickLook + arrow key navigation inside loaded archive table
+  useEffect(() => {
+    if (!archivePath || viewMode === "xray" || rows.length === 0) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (needsPassword || extractModalOpen || hashModalOpen || useUIStore.getState().commandPaletteOpen) {
+        return;
+      }
+      const tag = (document.activeElement?.tagName ?? "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const curIdx = focusedPath ? rows.findIndex((r) => r.fullPath === focusedPath) : -1;
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const nextIdx =
+          curIdx < 0
+            ? e.key === "ArrowDown"
+              ? 0
+              : rows.length - 1
+            : Math.max(0, Math.min(rows.length - 1, curIdx + delta));
+        const nextNode = rows[nextIdx];
+        if (nextNode) {
+          setFocusedPath(nextNode.fullPath);
+          const vOffset = viewMode === "tree" && currentFolder !== "" && !deferredSearch.trim() ? 1 : 0;
+          rowVirtualizer.scrollToIndex(nextIdx + vOffset, { align: "auto" });
+        }
+        return;
+      }
+
+      if (e.key === " " && focusedPath) {
+        e.preventDefault();
+        const node = rows.find((r) => r.fullPath === focusedPath);
+        if (!node) return;
+        if (node.isDir) {
+          handlePreviewRow(node);
+        } else if (previewTargetPath === node.fullPath && preview) {
+          setPreviewTargetPath(null);
+          closePreview();
+        } else {
+          playTick();
+          handlePreviewRow(node);
+        }
+        return;
+      }
+
+      if (e.key === "Enter" && focusedPath) {
+        const node = rows.find((r) => r.fullPath === focusedPath);
+        if (node) {
+          e.preventDefault();
+          handlePreviewRow(node);
+        }
+        return;
+      }
+
+      if (e.key === "Backspace" && viewMode === "tree" && currentFolder) {
+        e.preventDefault();
+        const parts = currentFolder.split("/").filter(Boolean);
+        setCurrentFolder(parts.slice(0, -1).join("/"));
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
 
   // ── Welcome Stage (Full-Bleed Editorial Studio Split) ────────────────
   if (!archivePath) {
@@ -501,6 +573,19 @@ export default function ExplorerPage() {
 
             <button
               type="button"
+              onClick={() => {
+                playTick();
+                useCompareStore.getState().setLeftPath(archivePath);
+                setPage("compare");
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-[13px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-elevated transition-colors duration-150"
+            >
+              <GitDiff size={15} />
+              <span className="hidden lg:inline">{t("Compare")}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setHashModalOpen(true)}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-[13px] font-medium text-ink-secondary hover:text-ink-primary hover:bg-elevated transition-colors duration-150"
             >
@@ -625,7 +710,10 @@ export default function ExplorerPage() {
             <div className="flex rounded-lg border border-line-subtle bg-elevated p-0.5">
               <button
                 type="button"
-                onClick={() => setViewMode("tree")}
+                onClick={() => {
+                  playTick();
+                  setViewMode("tree");
+                }}
                 title={t("Tree View")}
                 className={`p-1.5 rounded-md transition-colors duration-150 ${
                   viewMode === "tree"
@@ -637,7 +725,10 @@ export default function ExplorerPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode("flat")}
+                onClick={() => {
+                  playTick();
+                  setViewMode("flat");
+                }}
                 title={t("Flat View")}
                 className={`p-1.5 rounded-md transition-colors duration-150 ${
                   viewMode === "flat"
@@ -646,6 +737,21 @@ export default function ExplorerPage() {
                 }`}
               >
                 <ListBullets size={15} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  playTick();
+                  setViewMode("xray");
+                }}
+                title={t("X-Ray Sunburst")}
+                className={`p-1.5 rounded-md transition-colors duration-150 ${
+                  viewMode === "xray"
+                    ? "bg-surface text-accent-fg shadow-sm"
+                    : "text-ink-muted hover:text-ink-primary"
+                }`}
+              >
+                <Aperture size={15} />
               </button>
             </div>
 
@@ -721,6 +827,22 @@ export default function ExplorerPage() {
               <WarningCircle size={28} className="mx-auto text-red-500" />
               <p className="text-[13px] text-red-500 break-words">{error}</p>
             </div>
+          ) : viewMode === "xray" && treeIndex && !deferredSearch.trim() ? (
+            <ArchiveSunburst
+              treeIndex={treeIndex}
+              currentFolder={currentFolder}
+              onDrillDown={(folder) => {
+                setSearchQuery("");
+                setCurrentFolder(folder);
+              }}
+              onPreviewFile={(entryPath) => {
+                setPreviewTargetPath(entryPath);
+                openPreview(entryPath);
+              }}
+              onCleanExtract={(keepEntries) => {
+                runSmartExtract(keepEntries);
+              }}
+            />
           ) : rows.length === 0 && !showUpRow ? (
             <div className="p-12 text-center text-[14px] text-ink-muted">
               {searchQuery ? t("No entries match your filter") : t("Empty folder")}
@@ -794,6 +916,7 @@ export default function ExplorerPage() {
                     if (!node) return null;
 
                     const isChecked = selectedPaths.has(node.fullPath);
+                    const isFocused = focusedPath === node.fullPath;
                     const displayName =
                       viewMode === "flat" || deferredSearch.trim() ? node.fullPath : node.name;
                     const ratioNum =
@@ -804,6 +927,7 @@ export default function ExplorerPage() {
                     return (
                       <div
                         key={node.fullPath}
+                        onClick={() => setFocusedPath(node.fullPath)}
                         onDoubleClick={() => handlePreviewRow(node)}
                         style={{
                           position: "absolute",
@@ -814,7 +938,11 @@ export default function ExplorerPage() {
                           transform: `translateY(${vRow.start}px)`,
                         }}
                         className={`group grid grid-cols-[40px_minmax(0,1fr)_104px_104px_104px_44px] items-center px-4 border-b border-line-subtle transition-colors duration-100 cursor-default ${
-                          isChecked ? "bg-accent-soft" : "hover:bg-hover/60"
+                          isChecked
+                            ? "bg-accent-soft"
+                            : isFocused
+                              ? "bg-hover/80"
+                              : "hover:bg-hover/60"
                         }`}
                       >
                         <div className="flex items-center justify-center">
@@ -914,26 +1042,28 @@ export default function ExplorerPage() {
         />
       </div>
 
-      {/* Selected Bar */}
+      {/* Floating Selection Action Capsule */}
       {selectedPaths.size > 0 && (
-        <div className="bg-surface border-t border-line-subtle px-6 py-2.5 flex items-center justify-between text-[13px] shrink-0">
-          <span className="text-ink-secondary tabular-nums">
-            {selectedPaths.size} {t("selected")}
-          </span>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={clearSelection}
-              className="px-2.5 py-1 text-ink-muted hover:text-ink-primary transition-colors duration-150"
-            >
-              {t("Clear Selection")}
-            </button>
+        <div className="fixed bottom-11 left-1/2 -translate-x-1/2 z-20">
+          <div className="flex items-center gap-3 pl-4 pr-2.5 py-1.5 rounded-xl bg-surface/95 backdrop-blur-md border border-line-strong shadow-modal text-[13px]">
+            <span className="text-ink-primary font-medium tabular-nums">
+              {selectedPaths.size} {t("selected")}
+            </span>
+            <div className="h-4 w-px bg-line-subtle" />
             <button
               type="button"
               onClick={() => runSmartExtract(Array.from(selectedPaths))}
-              className="px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold transition-colors duration-150"
+              className="px-3.5 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold transition-colors duration-150"
             >
               {t("Extract Selected")}
+            </button>
+            <button
+              type="button"
+              onClick={clearSelection}
+              className="p-1.5 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-elevated transition-colors duration-150"
+              title={t("Clear Selection")}
+            >
+              <X size={13} />
             </button>
           </div>
         </div>

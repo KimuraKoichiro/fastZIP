@@ -11,7 +11,7 @@ import type {
   TestReport,
 } from "../types";
 
-export type ExplorerViewMode = "tree" | "flat";
+export type ExplorerViewMode = "tree" | "flat" | "xray";
 export type SortField = "name" | "size" | "packed" | "ratio";
 export type SortDir = "asc" | "desc";
 

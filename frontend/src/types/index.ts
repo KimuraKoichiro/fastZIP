@@ -1,6 +1,7 @@
 export type PageKey =
   | "explorer"
   | "compress"
+  | "compare"
   | "files"
   | "tasks"
   | "benchmark"
@@ -157,6 +158,35 @@ export interface BenchmarkEntry {
   input_bytes: number;
   output_bytes: number;
   elapsed: number;
+}
+
+export type ArchiveDiffKind = "added" | "removed" | "modified" | "unchanged";
+
+export interface ArchiveDiffEntry {
+  path: string;
+  is_dir: boolean;
+  kind: ArchiveDiffKind;
+  left_size: number | null;
+  right_size: number | null;
+  left_packed: number | null;
+  right_packed: number | null;
+  size_delta: number;
+}
+
+export interface ArchiveDiffReport {
+  left_path: string;
+  right_path: string;
+  left_format: ArchiveFormat;
+  right_format: ArchiveFormat;
+  left_total_size: number;
+  right_total_size: number;
+  left_total_packed: number;
+  right_total_packed: number;
+  added_count: number;
+  removed_count: number;
+  modified_count: number;
+  unchanged_count: number;
+  entries: ArchiveDiffEntry[];
 }
 
 export interface BenchmarkProgressEvent {

@@ -7,8 +7,10 @@ import {
   Stop,
 } from "@phosphor-icons/react";
 import { BenchmarkCurveGraphic } from "../components/StudioArtwork";
+import ParetoCanvas from "../components/benchmark/ParetoCanvas";
 import { useTaskStore } from "../state/taskStore";
 import { useUIStore } from "../state/uiStore";
+import { useCompressStore } from "../state/compressStore";
 import { useLogStore } from "../state/logStore";
 import { useSettingsStore } from "../state/settingsStore";
 import { useTauriEvent } from "../hooks/useTauriEvent";
@@ -33,6 +35,7 @@ export default function BenchmarkPage() {
   const { t } = useI18n();
   const allocateTaskId = useTaskStore((s) => s.allocateTaskId);
   const addToast = useUIStore((s) => s.addToast);
+  const setPage = useUIStore((s) => s.setPage);
   const pushLog = useLogStore((s) => s.pushLog);
   const systemInfo = useSettingsStore((s) => s.systemInfo);
 
@@ -424,6 +427,20 @@ export default function BenchmarkPage() {
                   </button>
                 </div>
               </div>
+            )}
+
+            {/* Live Interactive Pareto Frontier Canvas */}
+            {rows.length > 1 && (
+              <ParetoCanvas
+                rows={rows}
+                onApplyRecipe={(fmt, lvl) => {
+                  const cs = useCompressStore.getState();
+                  cs.setFormat(fmt);
+                  cs.setLevel(lvl);
+                  setPage("compress");
+                  addToast(`Applied ${formatLabel(fmt)} (${levelLabel(lvl)}) to Compress Studio`, "info");
+                }}
+              />
             )}
 
             {/* Open Hairline Results Table */}

@@ -45,7 +45,7 @@ FastZIP is an archive extraction/compression tool with a Tauri v2 GUI (React + T
 
 ### Tauri commands (`src/tauri_commands/`)
 
-- **`archive_commands.rs`** — `take_launch_intent`, `get_system_info`, `inspect_archive`, `list_archive`, `test_archive`, `preview_archive_entry`, `get_suggested_output_dir`, `start_extract`, `start_compress`, `cancel_archive_task`, `get_backend_statuses`. Extract/compress run in `thread::spawn` + emit cumulative `task-progress` (with ETA)/`task-completed` (with report stats)/`task-failed`/`task-canceled` events.
+- **`archive_commands.rs`** — `take_launch_intent`, `get_system_info`, `inspect_archive`, `list_archive`, `test_archive`, `diff_archives`, `preview_archive_entry`, `get_suggested_output_dir`, `start_extract`, `start_compress`, `cancel_archive_task`, `get_backend_statuses`. Extract/compress run in `thread::spawn` + emit cumulative `task-progress` (with ETA)/`task-completed` (with report stats)/`task-failed`/`task-canceled` events.
 - **`settings_commands.rs`** — Language, theme, autostart, auto-update, `get_app_preferences`/`set_app_preferences`, presets CRUD (`decode_preset_value`), `get_translations`.
 - **`hash_commands.rs`** — Async `calculate_checksum`, single-pass `calculate_all_checksums`.
 - **`update_commands.rs`** — Async `check_for_updates`.
@@ -55,15 +55,16 @@ FastZIP is an archive extraction/compression tool with a Tauri v2 GUI (React + T
 
 ### Frontend (`frontend/src/`)
 
-- **Pages**: Explorer (`ExplorerPage`), Compress (`CompressPage`), Files (`FileManagerPage`), Tasks (`TasksPage`), Benchmark (`BenchmarkPage`), Logs (`LogsPage`), Settings (`SettingsPage`)
-- **Components**: Layout (zero left sidebar, Botanical Archival Studio Mineral Paper Light & Pine-Ink Dark themes), TitleBar (frameless 56px/`h-14` 3-column grid top navigation bar, `data-tauri-drag-region`, window controls, theme cycle, `Ctrl+K` trigger), StudioArtwork (5 theme-reactive SVGs), Switch, StatusBar, CommandPalette, DragDropOverlay, Toast, UpdateDialog, I18nProvider, FileIcon, HashModal, plus `components/explorer/` (`ExtractModal`, `PasswordPromptModal`, `PreviewDrawer`)
-- **State**: Zustand stores — `uiStore`, `settingsStore`, `taskStore`, `logStore`, `explorerStore`, `compressStore`
+- **Pages**: Explorer (`ExplorerPage` with `ArchiveSunburst` X-Ray view + Spacebar QuickLook), Compress (`CompressPage` with Intent Recipes + tactile Speed-Size dial), Compare (`ComparePage` in-memory Archive Diff Studio), Files (`FileManagerPage`), Tasks (`TasksPage`), Benchmark (`BenchmarkPage` with live `ParetoCanvas`), Logs (`LogsPage`), Settings (`SettingsPage`)
+- **Components**: Layout (`CollectShelf` floating staging dock, zero left sidebar), TitleBar (frameless 56px/`h-14` 3-column grid top navigation bar, live radial Tasks progress trigger, `data-tauri-drag-region`, window controls, theme cycle, `Ctrl+K` trigger), StudioArtwork (updated geometric mark & studio graphics), Switch, StatusBar, CommandPalette, DragDropOverlay, Toast, UpdateDialog, I18nProvider, FileIcon, HashModal, plus `components/explorer/` (`ArchiveSunburst`, `ExtractModal`, `PasswordPromptModal`, `PreviewDrawer`) and `components/benchmark/` (`ParetoCanvas`)
+- **State**: Zustand stores — `uiStore`, `settingsStore`, `taskStore`, `logStore`, `explorerStore`, `compressStore`, `compareStore`
 - **Hooks**: `useTauriEvent`, `useI18n`, `useTheme`, `useGlobalTaskEvents`, `useGlobalDragDrop`, `useKeyboardShortcuts`
 - **i18n**: Translations loaded at startup via `get_translations` command, cached in React Context (all 12 locales including `zh-CN`)
 
 ### Archive pipeline (`src/archive/`)
 
 - **`mod.rs`** — Core types, zero-copy `mmap` + `libdeflater` SIMD parallel ZIP extract/compress pipelines, 7z multi-block extraction, and exclusions.
+- **`diff.rs`** — In-memory archive-to-archive structural diff (`ArchiveDiffReport`, cross-format & signed byte deltas).
 - **`parallel_stream.rs`** — `ParallelGzipWriter` (`pigz`-style single-member RFC 1952 GZIP) and `ParallelBzip2Writer` (`pbzip2`-style multi-stream BZip2).
 - **`split_reader.rs`** — Zero-copy `SplitVolumeReader` (`Read + Seek`) over `*.001..NNN` split volumes.
 - **`native.rs`** — `NativeBackend` struct, buffered `ArchiveInputReader`, `MultiGzDecoder` / `MultiBzDecoder` stream reading.

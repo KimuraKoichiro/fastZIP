@@ -13,6 +13,7 @@ import { useCompressStore } from "./state/compressStore";
 import { tauriInvoke } from "./lib/tauri";
 import ExplorerPage from "./pages/ExplorerPage";
 import CompressPage from "./pages/CompressPage";
+import ComparePage from "./pages/ComparePage";
 import TasksPage from "./pages/TasksPage";
 import FileManagerPage from "./pages/FileManagerPage";
 import BenchmarkPage from "./pages/BenchmarkPage";
@@ -51,6 +52,8 @@ function AppShell() {
         return <ExplorerPage />;
       case "compress":
         return <CompressPage />;
+      case "compare":
+        return <ComparePage />;
       case "files":
         return <FileManagerPage />;
       case "tasks":

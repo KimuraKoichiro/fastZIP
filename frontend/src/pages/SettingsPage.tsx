@@ -13,6 +13,7 @@ import { useCompressStore } from "../state/compressStore";
 import { useUIStore } from "../state/uiStore";
 import { useI18n } from "../hooks/useI18n";
 import { tauriInvoke } from "../lib/tauri";
+import { isSoundEnabled, setSoundEnabled, playTick } from "../lib/tactileSound";
 import Switch from "../components/Switch";
 import type { AppPreferences, OverwriteMode, ReleaseInfo, ThemeMode } from "../types";
 
@@ -38,6 +39,7 @@ export default function SettingsPage() {
 
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateNote, setUpdateNote] = useState<string>("");
+  const [soundCues, setSoundCues] = useState(() => isSoundEnabled());
 
   const changeLanguage = async (code: string) => {
     try {
@@ -215,6 +217,21 @@ export default function SettingsPage() {
               />
             </div>
           )}
+
+          <div className="flex items-center justify-between gap-4 py-1">
+            <span className="text-[14px] text-ink-primary">
+              {t("Tactile interface sound cues")}
+            </span>
+            <Switch
+              checked={soundCues}
+              onChange={(checked) => {
+                setSoundCues(checked);
+                setSoundEnabled(checked);
+                if (checked) playTick();
+              }}
+              ariaLabel={t("Tactile interface sound cues")}
+            />
+          </div>
 
           <div className="flex items-center justify-between gap-4 pt-2">
             <span className="text-[14px] text-ink-primary">{t("Default Overwrite Mode")}</span>

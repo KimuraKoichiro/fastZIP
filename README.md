@@ -29,9 +29,11 @@ FastZIP pairs a multi-threaded Rust compression pipeline with a lightweight Taur
   - **Zero-copy Split Volumes** (`*.001`..`NNN`) via `SplitVolumeReader` (`Read + Seek`) without temporary file concatenation
 - **Desktop Studio Workspace (Tauri v2 + React)**
   - **Botanical Archival Studio UI** with Mineral Paper Light and Deep Pine-Ink Dark themes, zero left sidebar, frameless `56px` navigation bar, self-hosted `Bricolage Grotesque` & `JetBrains Mono` variable fonts, and `Ctrl+K` Command Palette
-  - **Virtualized Archive Explorer** (`@tanstack/react-virtual`) with tree/flat views, selective extraction, Smart Extract (avoids redundant wrapper directories), and an in-memory **Preview Drawer** for code, text, images, and hex dumps
+  - **X-Ray Sunburst Lens & Virtualized Explorer** (`@tanstack/react-virtual`) with tree/flat/sunburst views (Category & Savings Heat lenses), OS-junk Bloat Radar with 1-click Clean Extract, Spacebar QuickLook, and an in-memory Preview Drawer
+  - **Archive Diff Studio (`Compare`)** to diff any two archives (even cross-format `.zip` vs `.7z`) in memory with signed size deltas and inline line diffs
+  - **Floating Collect Shelf & Intent Compress Studio** with cross-folder staging, 4 goal-oriented recipes (`Universal Share`, `Maximum Vault`, `Warp Backup`, `Clean Code Drop`), tactile Speed-Size dial, and progressive disclosure
   - **Local File Manager & Single-Pass Checksums** computing `BLAKE3` (`rayon`), `SHA-256`, and `CRC-32` simultaneously in one read pass
-  - **Speed Lab Benchmark** comparing All-Core vs. Single-Core (`1T`) throughput and ratio across 4 / 8 / 16 MB payloads with CSV & JSON export
+  - **Speed Lab Benchmark & Live Pareto Canvas** comparing All-Core vs. Single-Core (`1T`) throughput across 4 / 8 / 16 MB payloads with an interactive Pareto frontier chart (1-click apply to Compress) plus CSV & JSON export
 - **Security, Encoding & OS Integration**
   - Optional **Windows AMSI** malware scanning before extracted files hit disk
   - Automatic non-UTF-8 ZIP filename detection (`chardetng` + `encoding_rs`: Shift-JIS, GBK, EUC-KR, Windows-1251)

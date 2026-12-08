@@ -8,6 +8,7 @@ import type { PageKey } from "../types";
 const PAGE_ORDER: PageKey[] = [
   "explorer",
   "compress",
+  "compare",
   "files",
   "tasks",
   "benchmark",
@@ -47,7 +48,7 @@ export function useKeyboardShortcuts() {
         return;
       }
 
-      if (mod && /^[1-7]$/.test(e.key)) {
+      if (mod && /^[1-8]$/.test(e.key)) {
         e.preventDefault();
         const idx = Number(e.key) - 1;
         if (PAGE_ORDER[idx]) {

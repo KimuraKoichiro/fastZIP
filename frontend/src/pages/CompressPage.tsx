@@ -32,6 +32,7 @@ import {
 } from "../lib/format";
 import FileIcon from "../components/FileIcon";
 import Switch from "../components/Switch";
+import { playTick } from "../lib/tactileSound";
 import type { CompressionFormat, CompressionLevel, ZipCompressionMethod } from "../types";
 
 const ARCHIVE_FORMATS: { value: CompressionFormat; label: string }[] = [
@@ -129,6 +130,7 @@ export default function CompressPage() {
   const [presetInput, setPresetInput] = useState("");
   const [savingPresetOpen, setSavingPresetOpen] = useState(false);
   const [customSplit, setCustomSplit] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   useEffect(() => {
     refreshPresets();
@@ -195,6 +197,30 @@ export default function CompressPage() {
     if (unit === "M" || unit === "MB") return Math.round(num * 1048576);
     if (unit === "K" || unit === "KB") return Math.round(num * 1024);
     return Math.round(num);
+  };
+
+  const applyIntentRecipe = (recipe: "share" | "vault" | "warp" | "clean_code") => {
+    playTick();
+    if (recipe === "share") {
+      setFormat("zip");
+      setLevel("normal");
+      setZipMethod("deflate");
+      setEncryptNames(false);
+    } else if (recipe === "vault") {
+      setFormat("seven_zip");
+      setLevel("ultra");
+    } else if (recipe === "warp") {
+      setFormat("tar_zst");
+      setLevel("fastest");
+    } else {
+      setFormat("zip");
+      setLevel("normal");
+      setZipMethod("deflate");
+      for (const pat of [".git", "node_modules", "target", ".DS_Store", "__MACOSX"]) {
+        if (!excludePatterns.includes(pat)) addExcludePattern(pat);
+      }
+      setShowExclusions(true);
+    }
   };
 
   const applyBuiltInProfile = (profile: "zip" | "7z" | "zst" | "targz") => {
@@ -477,52 +503,176 @@ export default function CompressPage() {
       </section>
 
       {/* Right Continuous Inspector Sheet (Separated cleanly by 1px rules) */}
-      <aside className="w-full lg:w-[420px] xl:w-[440px] shrink-0 min-h-0 flex flex-col bg-surface">
-        <div className="flex-1 min-h-0 overflow-auto px-6 py-3.5 divide-y divide-line-subtle">
-          {/* Quick Profiles & Presets */}
-          <div className="pb-3.5 space-y-2">
+      <aside className="w-full lg:w-[440px] xl:w-[460px] shrink-0 min-h-0 flex flex-col bg-surface">
+        <div className="flex-1 min-h-0 overflow-auto px-6 py-4 divide-y divide-line-subtle">
+          {/* Intent Recipes (Goal-oriented, Permute-inspired) */}
+          <div className="pb-4 space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium text-ink-secondary">{t("Presets")}</span>
+              <span className="text-[13px] font-semibold text-ink-primary">
+                {t("Intent Recipes")}
+              </span>
               <button
                 type="button"
-                onClick={() => setSavingPresetOpen((v) => !v)}
-                className="inline-flex items-center gap-1 text-[13px] font-medium text-accent-fg hover:underline"
+                onClick={() => {
+                  playTick();
+                  setShowAdvanced((v) => !v);
+                }}
+                className="text-[12.5px] font-medium text-accent-fg hover:underline"
               >
-                <BookmarkSimple size={13} />
-                <span>{t("Save Preset")}</span>
+                {showAdvanced ? t("Simple View") : t("Fine-Tune Parameters")}
               </button>
             </div>
 
-            <div className="grid grid-cols-2 rounded-lg border border-line-subtle bg-elevated p-0.5 gap-0.5">
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                onClick={() => applyBuiltInProfile("zip")}
-                className="px-2.5 py-1.5 rounded-md hover:bg-surface text-[13px] font-medium text-ink-primary transition-colors duration-150 truncate"
+                onClick={() => applyIntentRecipe("share")}
+                className={`p-2.5 rounded-lg border text-left transition-colors duration-150 ${
+                  format === "zip" && level === "normal" && !excludePatterns.includes("node_modules")
+                    ? "border-accent bg-accent-soft"
+                    : "border-line-subtle bg-elevated hover:bg-hover"
+                }`}
               >
-                {t("Balanced ZIP")}
+                <div className="text-[13px] font-semibold text-ink-primary">{t("Universal Share")}</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">ZIP, Deflate SIMD</div>
               </button>
               <button
                 type="button"
-                onClick={() => applyBuiltInProfile("7z")}
-                className="px-2.5 py-1.5 rounded-md hover:bg-surface text-[13px] font-medium text-ink-primary transition-colors duration-150 truncate"
+                onClick={() => applyIntentRecipe("vault")}
+                className={`p-2.5 rounded-lg border text-left transition-colors duration-150 ${
+                  format === "seven_zip" && level === "ultra"
+                    ? "border-accent bg-accent-soft"
+                    : "border-line-subtle bg-elevated hover:bg-hover"
+                }`}
               >
-                {t("Ultra Compact 7Z")}
+                <div className="text-[13px] font-semibold text-ink-primary">{t("Maximum Vault")}</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">7Z, LZMA2 Ultra</div>
               </button>
               <button
                 type="button"
-                onClick={() => applyBuiltInProfile("zst")}
-                className="px-2.5 py-1.5 rounded-md hover:bg-surface text-[13px] font-medium text-ink-primary transition-colors duration-150 truncate"
+                onClick={() => applyIntentRecipe("warp")}
+                className={`p-2.5 rounded-lg border text-left transition-colors duration-150 ${
+                  format === "tar_zst"
+                    ? "border-accent bg-accent-soft"
+                    : "border-line-subtle bg-elevated hover:bg-hover"
+                }`}
               >
-                {t("Fast TAR.ZST")}
+                <div className="text-[13px] font-semibold text-ink-primary">{t("Warp Backup")}</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">TAR.ZST, {effectiveThreads}T</div>
               </button>
               <button
                 type="button"
-                onClick={() => applyBuiltInProfile("targz")}
-                className="px-2.5 py-1.5 rounded-md hover:bg-surface text-[13px] font-medium text-ink-primary transition-colors duration-150 truncate"
+                onClick={() => applyIntentRecipe("clean_code")}
+                className={`p-2.5 rounded-lg border text-left transition-colors duration-150 ${
+                  format === "zip" && excludePatterns.includes("node_modules")
+                    ? "border-accent bg-accent-soft"
+                    : "border-line-subtle bg-elevated hover:bg-hover"
+                }`}
               >
-                {t("Standard TAR.GZ")}
+                <div className="text-[13px] font-semibold text-ink-primary">{t("Clean Code Drop")}</div>
+                <div className="text-[11.5px] text-ink-muted mt-0.5">ZIP, {t("Skip build artifacts")}</div>
               </button>
             </div>
+          </div>
+
+          {/* Tactile Speed <-> Size Spectrum Dial (Teenage Engineering inspired) */}
+          <div className="py-4 space-y-2.5">
+            <div className="flex items-center justify-between text-[13px]">
+              <span className="font-medium text-ink-secondary">{t("Speed ↔ Size Dial")}</span>
+              <span className="font-mono text-[12px] text-accent-fg font-semibold tabular-nums">
+                {t(LEVELS.find((l) => l.value === level)?.labelKey ?? "Normal")}, {effectiveThreads}T
+              </span>
+            </div>
+
+            <div className="rounded-lg border border-line-subtle bg-elevated p-2 space-y-2">
+              <div className="grid grid-cols-5 gap-1">
+                {LEVELS.map((lvl, idx) => {
+                  const active = level === lvl.value;
+                  return (
+                    <button
+                      key={lvl.value}
+                      type="button"
+                      onClick={() => {
+                        playTick();
+                        setLevel(lvl.value);
+                      }}
+                      className={`flex flex-col items-center py-1.5 rounded-md transition-colors duration-150 ${
+                        active
+                          ? "bg-surface text-accent-fg shadow-sm font-semibold"
+                          : "text-ink-secondary hover:text-ink-primary"
+                      }`}
+                    >
+                      <span className="flex items-center gap-0.5 mb-1">
+                        {Array.from({ length: 5 }).map((_, dotIdx) => (
+                          <span
+                            key={dotIdx}
+                            className={`w-1 h-2 rounded-full ${
+                              dotIdx <= idx
+                                ? active
+                                  ? "bg-accent"
+                                  : "bg-ink-muted"
+                                : "bg-line-subtle"
+                            }`}
+                          />
+                        ))}
+                      </span>
+                      <span className="text-[11.5px] leading-none">{t(lvl.labelKey)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center justify-between px-1 text-[11.5px] text-ink-muted">
+                <span>{t("Peak throughput")}</span>
+                <span>{t("Smallest footprint")}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Progressive Disclosure: Full Technical Matrix */}
+          {(showAdvanced || presets.length > 0 || Boolean(password) || Boolean(splitVolume) || sfx) && (
+            <div className="py-3.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[13px] font-medium text-ink-secondary">{t("Presets")}</span>
+                <button
+                  type="button"
+                  onClick={() => setSavingPresetOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[13px] font-medium text-accent-fg hover:underline"
+                >
+                  <BookmarkSimple size={13} />
+                  <span>{t("Save Preset")}</span>
+                </button>
+              </div>
+
+                <div className="grid grid-cols-2 rounded-lg border border-line-subtle bg-elevated p-0.5 gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => applyBuiltInProfile("zip")}
+                    className="px-2.5 py-1.5 rounded-md hover:bg-surface text-[13px] font-medium text-ink-primary transition-colors duration-150 truncate"
+                  >
+                    {t("Balanced ZIP")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyBuiltInProfile("7z")}
+                    className="px-2.5 py-1.5 rounded-md hover:bg-surface text-[13px] font-medium text-ink-primary transition-colors duration-150 truncate"
+                  >
+                    {t("Ultra Compact 7Z")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyBuiltInProfile("zst")}
+                    className="px-2.5 py-1.5 rounded-md hover:bg-surface text-[13px] font-medium text-ink-primary transition-colors duration-150 truncate"
+                  >
+                    {t("Fast TAR.ZST")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyBuiltInProfile("targz")}
+                    className="px-2.5 py-1.5 rounded-md hover:bg-surface text-[13px] font-medium text-ink-primary transition-colors duration-150 truncate"
+                  >
+                    {t("Standard TAR.GZ")}
+                  </button>
+                </div>
 
             {presets.length > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-1">
@@ -574,9 +724,12 @@ export default function CompressPage() {
               </form>
             )}
           </div>
+          )}
 
           {/* Archive Format */}
-          <div className="py-3.5 space-y-2">
+          {showAdvanced && (
+            <>
+              <div className="py-3.5 space-y-2">
             <label className="block text-[13px] font-medium text-ink-secondary">
               {t("Archive Format")}
             </label>
@@ -807,6 +960,8 @@ export default function CompressPage() {
               </p>
             )}
           </div>
+            </>
+          )}
         </div>
 
         {/* Sticky Bottom Output & Launch Footer */}

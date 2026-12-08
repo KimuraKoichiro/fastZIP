@@ -11,6 +11,7 @@ import {
   Desktop,
   TerminalWindow,
   GearSix,
+  ListChecks,
 } from "@phosphor-icons/react";
 import { FastZipMark } from "./StudioArtwork";
 import { useUIStore } from "../state/uiStore";
@@ -21,13 +22,14 @@ import { useCompressStore } from "../state/compressStore";
 import { useI18n } from "../hooks/useI18n";
 import { tauriInvoke } from "../lib/tauri";
 import { basename } from "../lib/format";
+import { playTick } from "../lib/tactileSound";
 import type { PageKey, ThemeMode } from "../types";
 
 const NAV_ITEMS: { key: PageKey; labelKey: string }[] = [
   { key: "explorer", labelKey: "Explorer" },
   { key: "compress", labelKey: "Compress" },
+  { key: "compare", labelKey: "Compare" },
   { key: "files", labelKey: "File Manager" },
-  { key: "tasks", labelKey: "Tasks" },
   { key: "benchmark", labelKey: "Benchmark" },
 ];
 
@@ -45,6 +47,16 @@ export default function TitleBar() {
   const tasks = useTaskStore((s) => s.tasks);
 
   const runningTasks = tasks.filter((item) => item.status === "running");
+  const runningProgress = (() => {
+    if (runningTasks.length === 0) return 0;
+    let total = 0;
+    let done = 0;
+    for (const item of runningTasks) {
+      total += item.totalBytes || 0;
+      done += item.bytesProcessed || 0;
+    }
+    return total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 25;
+  })();
 
   const win = getCurrentWindow();
 
@@ -167,7 +179,10 @@ export default function TitleBar() {
       >
         <button
           type="button"
-          onClick={() => setCommandPaletteOpen(true)}
+          onClick={() => {
+            playTick();
+            setCommandPaletteOpen(true);
+          }}
           title={`${t("Command Palette")} (Ctrl+K)`}
           className="hidden md:inline-flex items-center gap-1.5 px-2.5 h-8 rounded-md text-[13px] text-ink-secondary hover:text-ink-primary hover:bg-elevated transition-[color,background-color] duration-150 ease-studio mr-1"
         >
@@ -177,8 +192,58 @@ export default function TitleBar() {
 
         <button
           type="button"
+          onClick={() => {
+            playTick();
+            setPage("tasks");
+          }}
+          title={`${t("Tasks")} (Ctrl+5)`}
+          aria-label={t("Tasks")}
+          className={`relative h-8 rounded-md flex items-center justify-center gap-1.5 transition-[color,background-color] duration-150 ease-studio ${
+            runningTasks.length > 0 ? "px-2" : "w-8"
+          } ${
+            activePage === "tasks"
+              ? "bg-accent-soft text-accent-fg"
+              : "text-ink-secondary hover:text-ink-primary hover:bg-elevated"
+          }`}
+        >
+          {runningTasks.length > 0 ? (
+            <>
+              <svg width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
+                <circle
+                  cx="10"
+                  cy="10"
+                  r="7"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeOpacity="0.2"
+                  strokeWidth="2.2"
+                />
+                <circle
+                  cx="10"
+                  cy="10"
+                  r="7"
+                  fill="none"
+                  stroke="var(--accent)"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeDasharray={43.98}
+                  strokeDashoffset={43.98 * (1 - runningProgress / 100)}
+                  transform="rotate(-90 10 10)"
+                />
+              </svg>
+              <span className="text-[12px] font-semibold text-accent-fg tabular-nums">
+                {runningTasks.length}
+              </span>
+            </>
+          ) : (
+            <ListChecks size={16} weight={activePage === "tasks" ? "fill" : "regular"} />
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setPage("logs")}
-          title={`${t("Logs")} (Ctrl+6)`}
+          title={`${t("Logs")} (Ctrl+7)`}
           aria-label={t("Logs")}
           className={`w-8 h-8 rounded-md flex items-center justify-center transition-[color,background-color] duration-150 ease-studio ${
             activePage === "logs"
@@ -192,7 +257,7 @@ export default function TitleBar() {
         <button
           type="button"
           onClick={() => setPage("settings")}
-          title={`${t("Settings")} (Ctrl+7)`}
+          title={`${t("Settings")} (Ctrl+8)`}
           aria-label={t("Settings")}
           className={`w-8 h-8 rounded-md flex items-center justify-center transition-[color,background-color] duration-150 ease-studio ${
             activePage === "settings"

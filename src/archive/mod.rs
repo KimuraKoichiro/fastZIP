@@ -1,3 +1,4 @@
+pub mod diff;
 mod iso;
 mod native;
 mod parallel_stream;
@@ -63,6 +64,7 @@ use zip::ZipArchive;
 use zip::write::{FileOptions as ZipFileOptions, SimpleFileOptions};
 use zstd::stream::Encoder as ZstdEncoder;
 
+pub use diff::{ArchiveDiffEntry, ArchiveDiffKind, ArchiveDiffReport};
 pub use preview::{EntryPreview, PreviewKind};
 pub use service::{ArchiveInspection, ArchiveService, BackendStatus};
 pub use test::TestReport;

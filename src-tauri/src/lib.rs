@@ -109,6 +109,7 @@ pub fn run() {
             archive_commands::inspect_archive,
             archive_commands::list_archive,
             archive_commands::test_archive,
+            archive_commands::diff_archives,
             archive_commands::preview_archive_entry,
             archive_commands::get_suggested_output_dir,
             archive_commands::get_backend_statuses,

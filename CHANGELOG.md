@@ -4,6 +4,16 @@ All notable changes to FastZIP will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **In-Memory Archive Diff Engine (`src/archive/diff.rs`)** and **Archive Diff Studio (`Compare` tab)** — compare any two archives (including cross-format pairs like `.zip` vs `.7z` or `.tar.gz` vs `.tar.zst`) without disk extraction, with virtualized entry deltas and an in-memory line-diff drawer.
+- **X-Ray Sunburst Storage Lens & Bloat Radar (`Explorer`)** — interactive multi-ring polar sunburst visualization with Category and Savings Heat color lenses, OS metadata junk detection (`__MACOSX`, `.DS_Store`, `Thumbs.db`), 1-click clean extraction, and Spacebar QuickLook + arrow navigation.
+- **Floating Collect Shelf (Across Pages)** — gather files/folders from anywhere in the local File Manager and pack them from any view via the floating bottom dock shelf.
+- **Kinetic Compress Studio** — 4 goal-based Intent Recipes (`Universal Share`, `Maximum Vault`, `Warp Backup`, `Clean Code Drop`), a Teenage Engineering-inspired tactile Speed-Size spectrum dial, and progressive disclosure for technical controls.
+- **Live Interactive Pareto Frontier Canvas (`Benchmark`)** — computes non-dominated speed vs. space-savings codecs directly from hardware benchmark results and applies any point to Compress Studio in one click.
+- **Synthesized Web Audio Tactile Micro-Cues** (`Settings` toggle & `Ctrl+K`) and live radial progress indicator on the top-bar Tasks monitor.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

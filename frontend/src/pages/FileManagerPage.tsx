@@ -19,6 +19,7 @@ import {
   MagnifyingGlass,
   PencilSimple,
   Package,
+  Plus,
   X,
 } from "@phosphor-icons/react";
 import { useTaskStore } from "../state/taskStore";
@@ -29,6 +30,7 @@ import { useSettingsStore } from "../state/settingsStore";
 import { useI18n } from "../hooks/useI18n";
 import { tauriInvoke } from "../lib/tauri";
 import { basename, dirname, formatBytes, formatDate, joinPath } from "../lib/format";
+import { playShelfDrop, playTick } from "../lib/tactileSound";
 import FileIcon from "../components/FileIcon";
 import HashModal from "../components/HashModal";
 import type { FileInfo, QuickPlace } from "../types";
@@ -184,6 +186,14 @@ export default function FileManagerPage() {
     if (paths.length === 0) return;
     await useCompressStore.getState().replacePaths(paths);
     setPage("compress");
+  };
+
+  const addSelectionToShelf = async () => {
+    const paths = Array.from(selected);
+    if (paths.length === 0) return;
+    await useCompressStore.getState().addPaths(paths);
+    playShelfDrop();
+    setSelected(new Set());
   };
 
   const quickZipHere = async () => {
@@ -481,7 +491,7 @@ export default function FileManagerPage() {
                           height: `${vRow.size}px`,
                           transform: `translateY(${vRow.start}px)`,
                         }}
-                        className={`group grid grid-cols-[40px_minmax(0,1fr)_104px_164px_92px] items-center px-4 border-b border-line-subtle transition-colors duration-100 cursor-default ${
+                        className={`group grid grid-cols-[40px_minmax(0,1fr)_104px_164px_118px] items-center px-4 border-b border-line-subtle transition-colors duration-100 cursor-default ${
                           checked ? "bg-accent-soft" : "hover:bg-hover/60"
                         }`}
                       >
@@ -523,6 +533,18 @@ export default function FileManagerPage() {
                         </div>
 
                         <div className="px-2 flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await useCompressStore.getState().addPaths([f.path]);
+                              playShelfDrop();
+                              addToast(`${t("Staged")} ${f.name}`, "info");
+                            }}
+                            title={t("Add to Collect Shelf")}
+                            className="p-1.5 rounded-md text-accent-fg hover:bg-accent-soft"
+                          >
+                            <Plus size={14} weight="bold" />
+                          </button>
                           {f.is_archive && (
                             <button
                               type="button"
@@ -561,24 +583,29 @@ export default function FileManagerPage() {
           )}
         </div>
 
-        {/* Selection Action Bar */}
+        {/* Floating Selection Action Capsule */}
         {selected.size > 0 && (
-          <div className="bg-surface border-t border-line-subtle px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[13px] shrink-0">
-            <span className="text-ink-secondary tabular-nums">
-              {selected.size} {t("selected")}
-            </span>
-            <div className="flex items-center gap-3">
+          <div className="fixed bottom-11 left-1/2 -translate-x-1/2 z-20 max-w-[92vw]">
+            <div className="flex flex-wrap items-center gap-2.5 pl-4 pr-2.5 py-1.5 rounded-xl bg-surface/95 backdrop-blur-md border border-line-strong shadow-modal text-[13px]">
+              <span className="text-ink-primary font-medium tabular-nums">
+                {selected.size} {t("selected")}
+              </span>
+              <div className="h-4 w-px bg-line-subtle" />
               <button
                 type="button"
-                onClick={() => setSelected(new Set())}
-                className="px-2.5 py-1 text-ink-muted hover:text-ink-primary"
+                onClick={addSelectionToShelf}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-ink-primary font-medium transition-colors duration-150"
               >
-                {t("Clear Selection")}
+                <Plus size={13} weight="bold" />
+                <span>{t("Add to Collect Shelf")}</span>
               </button>
               <button
                 type="button"
-                onClick={stageInCompressStudio}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-ink-primary font-medium"
+                onClick={() => {
+                  playTick();
+                  stageInCompressStudio();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-elevated hover:bg-hover border border-line-subtle text-ink-primary font-medium transition-colors duration-150"
               >
                 <Package size={14} />
                 <span>{t("Compress Selected")}</span>
@@ -586,10 +613,18 @@ export default function FileManagerPage() {
               <button
                 type="button"
                 onClick={quickZipHere}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-lg bg-accent hover:bg-accent-hover text-white font-semibold transition-colors duration-150"
               >
                 <FileArchive size={14} weight="bold" />
                 <span>{t("Quick ZIP Here")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelected(new Set())}
+                title={t("Clear Selection")}
+                className="p-1.5 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-elevated transition-colors duration-150"
+              >
+                <X size={13} />
               </button>
             </div>
           </div>

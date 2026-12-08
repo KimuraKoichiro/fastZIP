@@ -6,6 +6,7 @@ import { useUIStore } from "../state/uiStore";
 import { useLogStore } from "../state/logStore";
 import { useSettingsStore } from "../state/settingsStore";
 import { tauriInvoke } from "../lib/tauri";
+import { playCompleteChime } from "../lib/tactileSound";
 import type {
   TaskCanceledEvent,
   TaskCompletedEvent,
@@ -52,6 +53,7 @@ export function useGlobalTaskEvents() {
       openFolder();
     }
 
+    playCompleteChime();
     addToast(`Completed: ${label}`, "success", {
       label: "Open Folder",
       onClick: openFolder,
