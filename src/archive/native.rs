@@ -360,9 +360,75 @@ pub(crate) fn open_file_sequential(path: &Path) -> io::Result<File> {
             .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN)
             .open(path)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let file = File::open(path)?;
+        // Best-effort hint for kernel sequential read-ahead (works on glibc & musl).
+        unsafe {
+            let _ = libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL);
+        }
+        Ok(file)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let file = File::open(path)?;
+        // Best-effort hint for APFS/HFS+ aggressive read-ahead.
+        unsafe {
+            let _ = libc::fcntl(file.as_raw_fd(), libc::F_RDAHEAD, 1 as libc::c_int);
+        }
+        Ok(file)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         File::open(path)
+    }
+}
+
+pub(crate) fn preallocate_file(file: &File, expected_size: u64) {
+    #[cfg(windows)]
+    {
+        if expected_size >= 64 * 1024 {
+            let _ = file.set_len(expected_size);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        if expected_size >= 1024 * 1024
+            && let Ok(len) = libc::off_t::try_from(expected_size)
+        {
+            // FALLOC_FL_KEEP_SIZE reserves physical extents without altering logical EOF.
+            unsafe {
+                let _ = libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, len);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        if expected_size >= 1024 * 1024
+            && let Ok(len) = libc::off_t::try_from(expected_size)
+        {
+            let mut store = libc::fstore_t {
+                fst_flags: libc::F_ALLOCATECONTIG | libc::F_ALLOCATEALL,
+                fst_posmode: libc::F_PEOFPOSMODE,
+                fst_offset: 0,
+                fst_length: len,
+                fst_bytesalloc: 0,
+            };
+            unsafe {
+                if libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &mut store) == -1 {
+                    store.fst_flags = libc::F_ALLOCATEALL;
+                    let _ = libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &mut store);
+                }
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (file, expected_size);
     }
 }
 
@@ -1914,5 +1980,27 @@ mod tests {
         let enc_test = crate::archive::test::test_archive(&enc_zip, Some("pw-test")).unwrap();
         assert_eq!(enc_test.entries_tested, 20);
         assert_eq!(enc_test.entries_failed, 0);
+    }
+
+    #[test]
+    fn preallocate_and_sequential_open_roundtrip() {
+        let dir = tempdir().unwrap();
+        let file_path = dir.path().join("prealloc_seq.bin");
+        let payload: Vec<u8> = (0..(2 * 1024 * 1024))
+            .map(|i| ((i * 31 + 7) & 0xFF) as u8)
+            .collect();
+
+        {
+            let mut out = File::create(&file_path).unwrap();
+            super::preallocate_file(&out, payload.len() as u64);
+            out.write_all(&payload).unwrap();
+            out.flush().unwrap();
+        }
+
+        let mut reader = super::open_file_sequential(&file_path).unwrap();
+        let mut read_back = Vec::new();
+        reader.read_to_end(&mut read_back).unwrap();
+        assert_eq!(read_back.len(), payload.len());
+        assert_eq!(read_back, payload);
     }
 }

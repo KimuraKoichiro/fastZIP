@@ -1110,9 +1110,7 @@ where
                     if !cancel.load(Ordering::Relaxed) {
                         let write_res = (|| -> io::Result<()> {
                             let mut out = File::create(&job.destination)?;
-                            if job.data.len() >= 64 * 1024 {
-                                let _ = out.set_len(job.data.len() as u64);
-                            }
+                            native::preallocate_file(&out, job.data.len() as u64);
                             out.write_all(&job.data)?;
                             Ok(())
                         })();
@@ -1814,9 +1812,7 @@ where
                             if !cancel_ref.load(Ordering::Relaxed) {
                                 let res = (|| -> io::Result<()> {
                                     let mut out = File::create(&job.destination)?;
-                                    if job.data.len() >= 64 * 1024 {
-                                        let _ = out.set_len(job.data.len() as u64);
-                                    }
+                                    native::preallocate_file(&out, job.data.len() as u64);
                                     out.write_all(&job.data)?;
                                     Ok(())
                                 })();
@@ -2121,9 +2117,7 @@ where
     let write_res = (|| -> Result<()> {
         let mut out = File::create(&target_path)
             .with_context(|| format!("Failed to create {}", target_path.display()))?;
-        if data.len() >= 64 * 1024 {
-            let _ = out.set_len(data.len() as u64);
-        }
+        native::preallocate_file(&out, data.len() as u64);
         if !atomic_replace && data.len() <= WRITE_CHUNK_BYTES {
             out.write_all(data)
                 .with_context(|| format!("Failed to write {}", target_path.display()))?;
@@ -6753,10 +6747,8 @@ where
     let result = (|| -> Result<()> {
         let output = File::create(&write_target)
             .with_context(|| format!("Failed to create {}", write_target.display()))?;
-        if let Some(sz) = expected_size
-            && sz >= 64 * 1024
-        {
-            let _ = output.set_len(sz);
+        if let Some(sz) = expected_size {
+            native::preallocate_file(&output, sz);
         }
         let buf_cap = expected_size
             .map(|s| (s as usize).clamp(64 * 1024, 2 * 1024 * 1024))
