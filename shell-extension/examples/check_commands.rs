@@ -37,9 +37,24 @@ fn main() -> windows::core::Result<()> {
             *mut *mut c_void,
         ) -> HRESULT = std::mem::transmute(entry);
         let mut ptr = std::ptr::null_mut();
-        get_class(&class, &IClassFactory::IID, &mut ptr).ok()?;
+        get_class(
+            &GUID::from_u128(0x18c48034_ef6e_4d00_bb58_f6e8a8f7321b),
+            &IClassFactory::IID,
+            &mut ptr,
+        )
+        .ok()?;
         let factory = IClassFactory::from_raw(ptr);
-        let verb: IExplorerCommand = factory.CreateInstance(None)?;
+        let root: IExplorerCommand = factory.CreateInstance(None)?;
+        let children = root.EnumSubCommands()?;
+        let mut first = [None, None];
+        let mut count = 0;
+        children.Next(&mut first, Some(&mut count)).ok()?;
+        assert_eq!(count, 2);
+        let verb = first[usize::from(folder)].take().unwrap();
+        assert_eq!(verb.GetCanonicalName()?, class);
+        drop(first);
+        drop(children);
+        drop(root);
         let ids: Vec<*const Common::ITEMIDLIST> = args[2..]
             .iter()
             .map(|p| ILCreateFromPathW(&HSTRING::from(p.as_os_str())) as *const _)

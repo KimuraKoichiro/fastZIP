@@ -12,7 +12,7 @@ fn number(input: &mut impl Read) -> Result<usize> {
     input.read_exact(&mut buf)?;
     Ok(u32::from_le_bytes(buf) as usize)
 }
-fn run(folder: bool) -> Result<()> {
+fn run(mode: &str) -> Result<()> {
     let mut input = io::stdin().lock().take(64 << 20);
     let count = number(&mut input)?;
     ensure!((1..=100_000).contains(&count), "選択数が無効です");
@@ -33,8 +33,53 @@ fn run(folder: bool) -> Result<()> {
         );
         paths.push(path);
     }
+    if mode == "zip" || mode == "7z" {
+        use crate::archive::{ArchiveService, CompressionFormat, CompressionOptions};
+        let first = &paths[0];
+        let parent = first
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("圧縮先を取得できません"))?;
+        let base = first
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("ファイル名を取得できません"))?;
+        let tmp = tempfile::tempdir_in(parent)?;
+        let staging = tmp.path().join(format!("archive.{mode}"));
+        let format = if mode == "zip" {
+            CompressionFormat::Zip
+        } else {
+            CompressionFormat::SevenZip
+        };
+        ArchiveService::new().compress_with_options(
+            &paths,
+            &staging,
+            CompressionOptions {
+                format,
+                ..Default::default()
+            },
+        )?;
+        for i in 0..=u32::MAX {
+            let mut name = base.to_owned();
+            if i > 0 {
+                name.push(format!(" ({i})"));
+            }
+            name.push(format!(".{mode}"));
+            match std::fs::hard_link(&staging, parent.join(name)) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        anyhow::bail!("連番の上限を超えました");
+    }
     for path in paths {
-        extract_file(&path, folder)?;
+        if mode == "open" {
+            std::process::Command::new(std::env::current_exe()?.with_file_name("fastzip.exe"))
+                .arg("--archive")
+                .arg(path)
+                .spawn()?;
+        } else {
+            extract_file(&path, mode == "folder")?;
+        }
     }
 
     Ok(())
@@ -81,10 +126,10 @@ pub fn extract_file(path: &std::path::Path, folder: bool) -> Result<()> {
     result.map(|_| ())
 }
 
-pub fn execute(folder: bool) -> Result<()> {
-    let result = run(folder);
+pub fn execute(mode: &str) -> Result<()> {
+    let result = run(mode);
     if let Err(err) = &result {
-        show_error(&format!("解凍できませんでした。\n{err:#}"));
+        show_error(&format!("操作を完了できませんでした。\n{err:#}"));
     }
     result
 }

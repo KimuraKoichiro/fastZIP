@@ -64,7 +64,7 @@ enum Command {
     #[cfg(windows)]
     #[command(hide = true)]
     ShellWorker {
-        #[arg(value_parser=["here","folder"])]
+        #[arg(value_parser=["here","folder","open","zip","7z"])]
         mode: String,
     },
     /// 実データから形式を判別します
@@ -273,7 +273,7 @@ fn run() -> Result<()> {
             }
         }
         #[cfg(windows)]
-        Command::ShellWorker { mode } => shell_worker::execute(mode == "folder")?,
+        Command::ShellWorker { mode } => shell_worker::execute(&mode)?,
         Command::Detect { archive, json } => {
             let inspection = service.inspect_archive(&archive);
             let inspection = match inspection {

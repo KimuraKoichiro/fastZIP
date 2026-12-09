@@ -1,6 +1,6 @@
 # 自動解凍の処理経路
 
-Explorer の新メニューはパッケージマニフェストで全ファイルに登録する2つの IExplorerCommand を使用します。GetState は選択配列の有無を確認し、アーカイブを開きません。Invoke は IShellItemArray のファイルシステムパスを UTF-16 の長さ付き配列にし、子プロセスの標準入力パイプに渡します。シェル DLL はアーカイブライブラリに依存しません。従来の静的 verb は選択ごとにウィンドウを持たない fastzip-action を呼び出します。
+Explorer の新メニューはパッケージマニフェストでファイル・ディレクトリ用の IExplorerCommand を登録します。ファイル用は2つの解凍、開く、ZIP・7z 圧縮の順で子コマンドを列挙します。ディレクトリ用は圧縮操作を列挙します。GetState は選択配列の有無を確認し、アーカイブを開きません。Invoke は IShellItemArray のファイルシステムパスを UTF-16 の長さ付き配列にし、子プロセスの標準入力パイプに渡します。シェル DLL はアーカイブライブラリに依存しません。従来の静的 verb は選択ごとにウィンドウを持たない fastzip-action を呼び出します。
 
 GUI の Tauri コマンド、シェルワーカー、CLI の自動モードは src/archive/auto_extract.rs を使用します。probe.rs がヘッダーを調べ、外側のストリームを限定的に解凍して TAR チェックサムを検証します。capabilities.rs は GUI の自動解凍ボタンと CLI の形式表に使われます。
 

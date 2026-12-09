@@ -5305,6 +5305,13 @@ pub(crate) fn create_archive_from_sources<F>(
 where
     F: FnMut(u64),
 {
+    if let Ok(out) = output_path.canonicalize() {
+        for input in sources {
+            if input.canonicalize().is_ok_and(|p| p == out) {
+                bail!("圧縮元と出力先が同じです: {}", output_path.display());
+            }
+        }
+    }
     if sources.is_empty() {
         bail!("No files or folders were selected for compression");
     }
@@ -8863,11 +8870,19 @@ fn split_staged_output_file_into_volumes(
     let final_parts = (1..=part_count)
         .map(|part_index| split_volume_output_path(destination, part_index, width))
         .collect::<Result<Vec<_>>>()?;
-    let staged_parts = final_parts
-        .iter()
-        .map(|path| temporary_output_path(path))
-        .collect::<Result<Vec<_>>>()?;
-
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if fs::symlink_metadata(destination).is_ok()
+        || !collect_existing_split_volume_paths(destination)?.is_empty()
+    {
+        bail!("既存の分割セットまたは同名アーカイブがあります。別の出力名を指定してください");
+    }
+    let staging = tempfile::tempdir_in(parent)?;
+    let staged_parts: Vec<_> = (0..part_count)
+        .map(|i| staging.path().join(i.to_string()))
+        .collect();
     let result = (|| -> Result<()> {
         let mut input = File::open(staged_output)
             .with_context(|| format!("Failed to open {}", staged_output.display()))?;
@@ -8909,31 +8924,12 @@ fn split_staged_output_file_into_volumes(
             }
         }
 
-        if destination.exists() && destination.is_file() {
-            fs::remove_file(destination)
-                .with_context(|| format!("Failed to replace {}", destination.display()))?;
-        }
-        for existing_part in collect_existing_split_volume_paths(destination)? {
-            if existing_part.is_file() {
-                fs::remove_file(&existing_part)
-                    .with_context(|| format!("Failed to replace {}", existing_part.display()))?;
-            }
-        }
-
-        for (staged_part, final_part) in staged_parts.iter().zip(final_parts.iter()) {
-            if final_part.exists() && final_part.is_file() {
-                fs::remove_file(final_part)
-                    .with_context(|| format!("Failed to replace {}", final_part.display()))?;
-            }
-            fs::rename(staged_part, final_part).with_context(|| {
-                format!(
-                    "Failed to move {} into {}",
-                    staged_part.display(),
-                    final_part.display()
-                )
+        // Publish the entry point last. An existing volume can never be overwritten.
+        for (staged_part, final_part) in staged_parts.iter().zip(&final_parts).rev() {
+            fs::hard_link(staged_part, final_part).with_context(|| {
+                format!("分割ファイルを作成できません: {}", final_part.display())
             })?;
         }
-
         fs::remove_file(staged_output)
             .with_context(|| format!("Failed to remove {}", staged_output.display()))?;
         Ok(())

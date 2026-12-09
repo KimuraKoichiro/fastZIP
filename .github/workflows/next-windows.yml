@@ -8,6 +8,9 @@ on:
     tags: ["next-v*"]
 permissions:
   contents: read
+concurrency:
+  group: next-windows-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   package:
     runs-on: windows-2022
@@ -42,6 +45,14 @@ jobs:
           name: FastZIP-Windows-x64
           path: dist/next/*
           if-no-files-found: error
+      - name: Capture the running GUI when an interactive desktop is available
+        run: ./tools/tests/capture_gui.ps1
+        continue-on-error: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: hashFiles('dist/screens/*.png') != ''
+        with:
+          name: FastZIP-GUI-Windows-Server-2022
+          path: dist/screens/*.png
   publish:
     if: startsWith(github.ref, 'refs/tags/next-v')
     needs: package

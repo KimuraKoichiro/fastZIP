@@ -15,12 +15,13 @@
  <uap:VisualElements AppListEntry="none" DisplayName="FastZIP" Description="FastZIP" BackgroundColor="transparent" Square150x150Logo="fastzip-icon.png" Square44x44Logo="fastzip-icon.png"/>
  <Extensions>
  <com:Extension Category="windows.comServer"><com:ComServer><com:SurrogateServer DisplayName="FastZIP">
- <com:Class Id="08e1636f-d9bf-4985-aa15-36b8ac0341ea" Path="fastzip_shell.dll" ThreadingModel="STA"/>
- <com:Class Id="4ccc44f3-a578-4563-ae4b-8fbc16bac184" Path="fastzip_shell.dll" ThreadingModel="STA"/>
+ <com:Class Id="18c48034-ef6e-4d00-bb58-f6e8a8f7321b" Path="fastzip_shell.dll" ThreadingModel="STA"/>
+ <com:Class Id="35302fb9-3b77-4338-8275-1d8c50d96db3" Path="fastzip_shell.dll" ThreadingModel="STA"/>
  </com:SurrogateServer></com:ComServer></com:Extension>
  <desktop4:Extension Category="windows.fileExplorerContextMenus"><desktop4:FileExplorerContextMenus><desktop5:ItemType Type="*">
- <desktop5:Verb Id="FastZIP01Here" Clsid="08e1636f-d9bf-4985-aa15-36b8ac0341ea"/>
- <desktop5:Verb Id="FastZIP02Folder" Clsid="4ccc44f3-a578-4563-ae4b-8fbc16bac184"/>
+ <desktop5:Verb Id="FastZIPFiles" Clsid="18c48034-ef6e-4d00-bb58-f6e8a8f7321b"/>
+ </desktop5:ItemType><desktop5:ItemType Type="Directory">
+ <desktop5:Verb Id="FastZIPDirectories" Clsid="35302fb9-3b77-4338-8275-1d8c50d96db3"/>
  </desktop5:ItemType></desktop4:FileExplorerContextMenus></desktop4:Extension>
  </Extensions></Application></Applications>
  <Capabilities><rescap:Capability Name="runFullTrust"/></Capabilities>
