@@ -593,7 +593,7 @@ pub(crate) fn open_archive_input_reader(path: &Path) -> Result<(ArchiveInputRead
             ));
         }
         // A cloned file handle shares its underlying offset with the buffered reader.
-        if reader.buffer().starts_with(b"MZ") {
+        if !reader.buffer().is_empty() {
             reader.rewind()?;
         }
         return Ok((ArchiveInputReader::Single(reader), path.to_owned()));
