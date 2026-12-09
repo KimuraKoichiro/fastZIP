@@ -9,4 +9,4 @@ FastZIP 本体およびこのフォークの変更は GPL-3.0 で配布します
 | FastZIP Next の解凍アイコン | assets/shell の SVG 原本および ICO | GPL-3.0 |
 | RustWindowsMenu | 互換性調査対象。製品への同梱なし | MIT |
 
-Rust の推移依存、ネイティブコーデック、フォント、JavaScript 資産の配布通知は最終監査が必要です。外部の UnRAR は同梱していません。
+Windows 配布物の licenses/inventory.json に Cargo とフロントエンド依存の宣言ライセンスを収録します。licenses 以下に各パッケージのライセンス・著作権通知を同梱します。未検出の個別通知やネイティブコードの最終監査が残っています。外部の UnRAR は同梱していません。

@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tarfile
@@ -125,6 +126,68 @@ class AutoExtract(unittest.TestCase):
         dest.write_bytes(b"keep")
         self.extract(self.zip(), "--here", ok=False)
         self.assertEqual(dest.read_bytes(), b"keep")
+
+    def test_all_writable_formats(self):
+        src = self.root/"日本語.txt"
+        src.write_bytes(b"hello from FastZIP" * 200)
+        for ext in ("zip","7z","tar","tar.gz","tar.bz2","tar.xz","tar.zst","tar.lz4","gz","bz2","xz","zst","lz4"):
+            with self.subTest(ext=ext):
+                dest = self.root/ext
+                dest.mkdir()
+                archive = dest/("input."+ext)
+                self.cli("compress", src, "--output", archive)
+                renamed = dest/"wrong.dat"
+                archive.rename(renamed)
+                self.extract(renamed, "--to-folder")
+                files = [p for p in (dest/"wrong").rglob("*") if p.is_file()]
+                self.assertEqual([p.read_bytes() for p in files], [src.read_bytes()])
+
+    def test_cpio_newc_and_crc(self):
+        def record(name, data, crc):
+            raw_name = name.encode() + bytes(1)
+            fields = [1, 0o100644, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(raw_name), sum(data) if crc else 0]
+            head = (b"070702" if crc else b"070701") + "".join(f"{n:08x}" for n in fields).encode() + raw_name
+            return head + bytes(-len(head)%4) + data + bytes(-len(data)%4)
+        for flag in (True, False):
+            with self.subTest(crc=flag):
+                path = self.root/f"{flag}.pkg"
+                path.write_bytes(record("etc/config", b"value", flag)+record("TRAILER!!!", b"", flag))
+                self.cli("list", path)
+                self.cli("test", path)
+                self.extract(path, "--to-folder")
+                self.assertEqual((self.root/str(flag)/"etc/config").read_bytes(), b"value")
+
+    def test_collision_before_publish(self):
+        for alternate in ("FILE.txt","e\u0301.txt"):
+            first = "file.txt" if alternate.isascii() else "é.txt"
+            path = self.zip(entries={first:b"one", alternate:b"two"})
+            self.extract(path, "--to-folder", ok=False)
+            self.assertEqual(list(self.root.iterdir()), [path])
+
+    def test_linked_output_directory(self):
+        outside = self.root/"other"
+        outside.mkdir()
+        link = self.root/"bin"
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except OSError:
+            if os.name != "nt":
+                raise
+            subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(outside)], check=True)
+        self.extract(self.zip(), "--here", ok=False)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_password_stdin(self):
+        src = self.root/"input"
+        src.write_bytes(b"protected")
+        for fmt in ("zip", "7z"):
+            path = self.root/("locked."+fmt)
+            self.cli("compress",src,"--output",path,"--password","test-only")
+            result = subprocess.run([CLI,"extract",path,"--to-folder","--password-stdin"],
+                                    input=b"test-only\n",capture_output=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stderr)
+            dest = "locked" if fmt=="zip" else "locked (1)"
+            self.assertEqual((self.root/dest/"input").read_bytes(),b"protected")
 
     def test_truncated_stream(self):
         path = self.tar()

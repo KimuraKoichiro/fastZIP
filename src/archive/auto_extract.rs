@@ -82,11 +82,11 @@ pub type Progress<'a> = dyn FnMut(&str, usize, u64) -> Result<()> + 'a;
 struct Stage<'a> {
     progress: &'a mut Progress<'a>,
     password: Option<&'a str>,
-    temp: tempfile::TempDir,
     entries: Vec<Entry>,
     remaining: u64,
     name_budget: usize,
     source: Dir,
+    temp: tempfile::TempDir,
 }
 
 impl Stage<'_> {
@@ -312,11 +312,17 @@ fn unpack(
                     .to_str()
                     .context("TAR ファイル名を読み取れません")?
                     .to_owned();
+                let expected = entry.size();
+                let before = stage.remaining;
                 stage.add(
                     &pending_name.take().unwrap_or(name),
                     kind.is_dir(),
                     &mut entry,
                 )?;
+                ensure!(
+                    before - stage.remaining == expected,
+                    "TAR エントリが途切れています"
+                );
             }
             // Consume the trailer so checksum errors in the outer stream reach the caller.
             let mut trailer = archive.into_inner().take((1 << 20) + 1);

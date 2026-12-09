@@ -11,8 +11,8 @@ pub struct ReleaseInfo {
 }
 
 const LATEST_RELEASE_API_URL: &str =
-    "https://api.github.com/repos/cccccyccccc/fastZIP/releases/latest";
-const LATEST_RELEASE_FALLBACK_URL: &str = "https://github.com/cccccyccccc/fastZIP/releases/latest";
+    "https://api.github.com/repos/KimuraKoichiro/fastZIP/releases/latest";
+const LATEST_RELEASE_FALLBACK_URL: &str = "https://github.com/KimuraKoichiro/fastZIP/releases/latest";
 
 pub fn check_latest_release() -> Result<Option<ReleaseInfo>> {
     let current = env!("CARGO_PKG_VERSION");
@@ -90,12 +90,12 @@ mod tests {
 
     #[test]
     fn test_parse_release_info_decodes_escaped_notes() {
-        let json = r#"{"tag_name": "v0.4.0", "html_url": "https://github.com/cccccyccccc/fastZIP/releases/tag/v0.4.0", "body": "Release notes:\n- Feature A\n- Bug fix B"}"#;
+        let json = r#"{"tag_name": "v0.4.0", "html_url": "https://github.com/KimuraKoichiro/fastZIP/releases/tag/v0.4.0", "body": "Release notes:\n- Feature A\n- Bug fix B"}"#;
         let info = parse_release_info(json, "0.3.0").unwrap().unwrap();
         assert_eq!(info.version, "0.4.0");
         assert_eq!(
             info.download_url,
-            "https://github.com/cccccyccccc/fastZIP/releases/tag/v0.4.0"
+            "https://github.com/KimuraKoichiro/fastZIP/releases/tag/v0.4.0"
         );
         assert_eq!(info.body, "Release notes:\n- Feature A\n- Bug fix B");
     }

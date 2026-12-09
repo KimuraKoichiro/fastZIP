@@ -1,4 +1,4 @@
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -403,16 +403,11 @@ impl ArchiveService {
 
 /// Read stdin into a NamedTempFile with the appropriate extension for format detection.
 fn read_stdin_to_temp(format: ArchiveFormat) -> Result<tempfile::NamedTempFile> {
-    let mut data = Vec::new();
-    io::stdin()
-        .read_to_end(&mut data)
-        .context("Failed to read archive from stdin")?;
     let mut temp_file = tempfile::Builder::new()
         .suffix(format.default_extension())
         .tempfile()
         .context("Failed to create temp file for stdin archive")?;
-    temp_file
-        .write_all(&data)
+    io::copy(&mut io::stdin().lock(), &mut temp_file)
         .context("Failed to write stdin data to temp file")?;
     temp_file.flush().context("Failed to flush temp file")?;
     Ok(temp_file)

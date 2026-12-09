@@ -10,8 +10,11 @@ try {
         Copy-Item (Join-Path $release $file) $stage
     }
     Copy-Item "$root/assets/fastzip.ico","$root/assets/fastzip-icon.png","$root/assets/shell/*.ico","$root/installer/shell/*","$root/LICENSE","$root/README.md","$root/THIRD_PARTY_LICENSES.md" $stage
+    python "$root/tools/package_licenses.py" "$release/licenses"
+    if ($LASTEXITCODE -ne 0) { throw 'License inventory failed' }
+    Copy-Item "$release/licenses" "$stage/licenses" -Recurse
     Compress-Archive "$stage/*" "$out/FastZIP-Windows-x64-Portable.zip" -Force
-    Compress-Archive "$stage/fastzip-cli.exe","$stage/LICENSE","$stage/README.md","$stage/THIRD_PARTY_LICENSES.md" "$out/FastZIP-Windows-x64-CLI.zip" -Force
+    Compress-Archive "$stage/fastzip-cli.exe","$stage/LICENSE","$stage/README.md","$stage/THIRD_PARTY_LICENSES.md","$stage/licenses" "$out/FastZIP-Windows-x64-CLI.zip" -Force
     $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
     & $compiler "/DReleaseDir=$release" "/DOutputDir=$out" "$root/installer/FastZIP.iss"
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }

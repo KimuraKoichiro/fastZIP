@@ -5348,7 +5348,7 @@ where
     }
 
     let staged_output = temporary_output_path(output_path)?;
-    let mut output_file = File::create(&staged_output)
+    let mut output_file = File::create_new(&staged_output)
         .with_context(|| format!("Failed to create archive {}", staged_output.display()))?;
     let mut excluded_outputs = vec![
         fs::canonicalize(&staged_output).unwrap_or_else(|_| staged_output.clone()),
@@ -8836,17 +8836,6 @@ fn temporary_output_path(destination: &Path) -> Result<PathBuf> {
 }
 
 fn commit_staged_output_file(staged_output: &Path, destination: &Path) -> Result<()> {
-    if destination.exists() {
-        if destination.is_dir() {
-            bail!(
-                "Cannot replace directory with file: {}",
-                destination.display()
-            );
-        }
-        fs::remove_file(destination)
-            .with_context(|| format!("Failed to replace {}", destination.display()))?;
-    }
-
     fs::rename(staged_output, destination).with_context(|| {
         format!(
             "Failed to move {} into {}",

@@ -1,5 +1,5 @@
 ﻿#ifndef AppVersion
-  #define AppVersion "0.3.0"
+  #define AppVersion "0.4.0-alpha.1"
 #endif
 #ifndef RepoRoot
   #define RepoRoot ".."
@@ -43,7 +43,7 @@ OutputDir={#OutputDir}
 OutputBaseFilename=FastZIP-Setup-{#AppVersion}
 SetupLogging=yes
 SetupIconFile={#RepoRoot}\assets\{#IconFileName}
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion=0.4.0.1
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription=FastZIP Installer
 
@@ -64,7 +64,7 @@ Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 [Tasks]
 Name: "modernmenu"; Description: "{cm:ModernMenu}"; Flags: unchecked; MinVersion: 10.0.22000
 Name: "desktopicon"; Description: "{cm:TaskDesktopIcon}"; Flags: unchecked
-Name: "fileassoc"; Description: "{cm:TaskFileAssociations}"; Flags: checkedonce
+Name: "fileassoc"; Description: "{cm:TaskFileAssociations}"; Flags: unchecked
 Name: "contextmenu"; Description: "{cm:TaskContextMenu}"; Flags: checkedonce
 Name: "autostart"; Description: "{cm:TaskAutostart}"; Flags: unchecked
 
@@ -82,6 +82,8 @@ Source: "{#RepoRoot}\assets\fastzip-icon.png"; DestDir: "{app}"; Flags: ignoreve
 Source: "{#RepoRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
+
+Source: "{#ReleaseDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\FastZIP"; Filename: "{app}\{#MainExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#IconFileName}"

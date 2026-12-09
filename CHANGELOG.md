@@ -1,3 +1,10 @@
+## 0.4.0-alpha.1
+
+- 実データに基づく形式判定を GUI・CLI に追加。
+- 既存の内部ルートを保つ2つの自動解凍モード、連番フォルダ、上限付き再帰解凍を追加。
+- Windows 用の IExplorerCommand、従来 verb、軽量ワーカーと日本語メニューを追加。
+- CPIO newc/crc、CP932 に加え EUC-JP・CP437 の選択、形式別能力の JSON 出力を追加。
+
 # Changelog
 
 All notable changes to FastZIP will be documented in this file.
