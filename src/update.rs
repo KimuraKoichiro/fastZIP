@@ -12,7 +12,8 @@ pub struct ReleaseInfo {
 
 const LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/KimuraKoichiro/fastZIP/releases/latest";
-const LATEST_RELEASE_FALLBACK_URL: &str = "https://github.com/KimuraKoichiro/fastZIP/releases/latest";
+const LATEST_RELEASE_FALLBACK_URL: &str =
+    "https://github.com/KimuraKoichiro/fastZIP/releases/latest";
 
 pub fn check_latest_release() -> Result<Option<ReleaseInfo>> {
     let current = env!("CARGO_PKG_VERSION");
