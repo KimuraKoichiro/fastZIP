@@ -1,4 +1,6 @@
 pub(crate) mod bz2_parallel;
+pub(crate) mod deflate_rapid;
+pub(crate) mod lz4_native;
 pub(crate) mod tar_mmap;
 pub(crate) mod xz_parallel;
 

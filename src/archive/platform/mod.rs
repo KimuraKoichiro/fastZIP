@@ -313,6 +313,18 @@ impl ParallelFileSink {
     }
 }
 
+/// Fast SIMD/16-byte-stride check for whether a buffer consists solely of zero bytes.
+#[inline]
+pub(crate) fn is_all_zero(data: &[u8]) -> bool {
+    let mut chunks = data.chunks_exact(16);
+    for chunk in &mut chunks {
+        if u128::from_ne_bytes(chunk.try_into().unwrap()) != 0 {
+            return false;
+        }
+    }
+    chunks.remainder().iter().all(|&b| b == 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

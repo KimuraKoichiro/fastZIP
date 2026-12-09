@@ -383,6 +383,35 @@ fn test_single_mmap_zip_entry<'a>(
     }
 
     if !entry.encrypted
+        && entry.method == CompressionMethod::Deflated
+        && entry.chunk_index.is_none()
+        && entry.compressed_size >= 1024 * 1024
+        && entry.uncompressed_size > 0
+        && parallel_decode_threads() > 1
+    {
+        let start = entry.data_start as usize;
+        let end = start
+            .checked_add(entry.compressed_size as usize)
+            .ok_or_else(|| (entry.index, "entry offset overflow".to_string()))?;
+        let slice = mmap.get(start..end).ok_or_else(|| {
+            (
+                entry.index,
+                "ZIP data extends beyond archive EOF".to_string(),
+            )
+        })?;
+        if let Some(res) = crate::archive::codecs::deflate_rapid::try_test_zip_deflate_rapid(
+            slice,
+            entry.uncompressed_size,
+            entry.crc32,
+        ) {
+            return match res {
+                Ok(()) => Ok(entry.uncompressed_size),
+                Err(err) => Err((entry.index, format!("{err}"))),
+            };
+        }
+    }
+
+    if !entry.encrypted
         && matches!(
             entry.method,
             CompressionMethod::Stored | CompressionMethod::Deflated

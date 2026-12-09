@@ -16,6 +16,7 @@ encoding_rs = "0.8"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 libdeflater = "1.25.2"
 lz4_flex = "0.11"
+lz4-sys = "1.11.1"
 lzma-turbo = { version = "0.12.2", default-features = false, features = ["std", "asm", "crc", "native-crypto", "xz", "enc"] }
 memchr = "2"
 memmap2 = "0.9"
@@ -95,4 +96,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.xz2]
+opt-level = 3
+
+[profile.dev.package.lz4-sys]
 opt-level = 3

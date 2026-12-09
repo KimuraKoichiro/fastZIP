@@ -293,6 +293,7 @@ where
             encrypt_file_names: false,
             split_volume_size: None,
             sfx: false,
+            modern_7z: false,
         };
 
         let started = Instant::now();

@@ -15,7 +15,6 @@ use crc32fast::Hasher as Crc32Hasher;
 use flate2::{
     Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status as FlateStatus,
 };
-use lz4_flex::block::{compress_into, decompress_into, get_maximum_output_size};
 use lz4_flex::frame::FrameDecoder as Lz4FrameDecoder;
 use memmap2::Mmap;
 #[cfg(not(unix))]
@@ -1048,7 +1047,12 @@ pub(crate) struct ParallelLz4Writer<W: Write> {
 }
 
 impl<W: Write> ParallelLz4Writer<W> {
+    #[cfg(test)]
     pub(crate) fn new(writer: W, threads: usize) -> io::Result<Self> {
+        Self::new_with_level(writer, threads, 3)
+    }
+
+    pub(crate) fn new_with_level(writer: W, threads: usize, level: u32) -> io::Result<Self> {
         let worker_count = threads.clamp(1, 32);
         let max_inflight = worker_count.saturating_mul(2).max(2);
 
@@ -1068,7 +1072,7 @@ impl<W: Write> ParallelLz4Writer<W> {
             let cancel = Arc::clone(&cancel);
             let result_tx = result_tx.clone();
             workers.push(thread::spawn(move || {
-                lz4_write_worker_loop(queue, cancel, result_tx);
+                lz4_write_worker_loop(queue, cancel, result_tx, level);
             }));
         }
 
@@ -1306,8 +1310,11 @@ fn lz4_write_worker_loop(
     queue: Arc<(Mutex<SharedLz4WriteQueue>, Condvar)>,
     cancel: Arc<AtomicBool>,
     result_tx: mpsc::Sender<io::Result<Lz4WriteResult>>,
+    level: u32,
 ) {
-    let mut scratch = vec![0u8; get_maximum_output_size(LZ4_BLOCK_BYTES)];
+    let mut scratch = Vec::with_capacity(crate::archive::codecs::lz4_native::compress_bound(
+        LZ4_BLOCK_BYTES,
+    ));
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -1337,8 +1344,12 @@ fn lz4_write_worker_loop(
 
         let result = (|| -> io::Result<Lz4WriteResult> {
             let raw_len = job.data.len();
-            let comp_len = compress_into(&job.data, &mut scratch)
-                .map_err(|e| io::Error::other(format!("LZ4 block compression error: {e}")))?;
+            let comp_len = crate::archive::codecs::lz4_native::compress_block_into(
+                &job.data,
+                &mut scratch,
+                level,
+            )
+            .map_err(|e| io::Error::other(format!("LZ4 block compression error: {e}")))?;
 
             if comp_len < raw_len {
                 let block_crc = XxHash32::oneshot(0, &scratch[..comp_len]);
@@ -1371,6 +1382,7 @@ fn lz4_write_worker_loop(
 pub(crate) fn compress_lz4_mmap_parallel<W: Write>(
     mmap: &[u8],
     writer: &mut W,
+    level: u32,
     threads: usize,
     progress: &mut impl FnMut(u64),
     should_cancel: &mut impl FnMut() -> bool,
@@ -1386,21 +1398,22 @@ pub(crate) fn compress_lz4_mmap_parallel<W: Write>(
     let worker_count = threads.clamp(1, 32);
     let total_blocks = mmap.len().div_ceil(LZ4_BLOCK_BYTES);
     let max_inflight = worker_count.saturating_mul(2).max(2);
-    let max_out = get_maximum_output_size(LZ4_BLOCK_BYTES);
+    let max_out = crate::archive::codecs::lz4_native::compress_bound(LZ4_BLOCK_BYTES);
 
     run_ordered_mmap_pipeline(
         total_blocks,
         worker_count,
         max_inflight,
         should_cancel,
-        || Ok(vec![0u8; max_out]),
+        || Ok(Vec::with_capacity(max_out)),
         |scratch, idx| {
             let start = idx * LZ4_BLOCK_BYTES;
             let end = (start + LZ4_BLOCK_BYTES).min(mmap.len());
             let slice = &mmap[start..end];
             let raw_len = slice.len();
-            let comp_len = compress_into(slice, scratch)
-                .map_err(|e| io::Error::other(format!("LZ4 block compression error: {e}")))?;
+            let comp_len =
+                crate::archive::codecs::lz4_native::compress_block_into(slice, scratch, level)
+                    .map_err(|e| io::Error::other(format!("LZ4 block compression error: {e}")))?;
             if comp_len < raw_len {
                 let crc = XxHash32::oneshot(0, &scratch[..comp_len]);
                 Ok((
@@ -1729,10 +1742,12 @@ impl<R: Read + Send + 'static> ParallelLz4Reader<R> {
                             .ok()
                             .and_then(|mut pool| pool.pop())
                             .unwrap_or_default();
-                        if out.len() != job.max_block_bytes {
-                            out.resize(job.max_block_bytes, 0);
-                        }
-                        let written = decompress_into(&job.payload, &mut out).map_err(|e| {
+                        let written = crate::archive::codecs::lz4_native::decompress_block_into(
+                            &job.payload,
+                            &mut out,
+                            job.max_block_bytes,
+                        )
+                        .map_err(|e| {
                             io::Error::new(
                                 io::ErrorKind::InvalidData,
                                 format!("LZ4 block decode error: {e}"),
@@ -2522,7 +2537,18 @@ mod tests {
 
         // 1. LZ4 zero-copy mmap compressor (B.Checksum + C.Size, no C.Checksum)
         let mut lz4_out = Vec::new();
-        compress_lz4_mmap_parallel(&payload, &mut lz4_out, 4, &mut |_| {}, &mut || false).unwrap();
+        compress_lz4_mmap_parallel(&payload, &mut lz4_out, 3, 4, &mut |_| {}, &mut || false)
+            .unwrap();
+
+        let mut lz4_hc_out = Vec::new();
+        compress_lz4_mmap_parallel(&payload, &mut lz4_hc_out, 12, 4, &mut |_| {}, &mut || false)
+            .unwrap();
+        assert!(lz4_hc_out.len() <= lz4_out.len());
+        let mut hc_decoded = Vec::new();
+        Lz4FrameDecoder::new(&lz4_hc_out[..])
+            .read_to_end(&mut hc_decoded)
+            .unwrap();
+        assert_eq!(hc_decoded, payload);
         let flg = lz4_out[4];
         assert_ne!(flg & LZ4_FLG_BLOCK_CHECKSUM, 0);
         assert_ne!(flg & LZ4_FLG_CONTENT_SIZE, 0);
@@ -3525,7 +3551,7 @@ fn decode_lz4_block_into(
         out[..payload.len()].copy_from_slice(payload);
         return Ok(payload.len());
     }
-    decompress_into(payload, out).map_err(|e| {
+    crate::archive::codecs::lz4_native::decompress_block_into_slice(payload, out).map_err(|e| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("LZ4 block decode error: {e}"),
@@ -4394,7 +4420,13 @@ pub(crate) fn try_extract_gzip_mmap_parallel(
     destination: &Path,
     should_cancel: &mut impl FnMut() -> bool,
 ) -> Option<io::Result<u64>> {
-    let parsed = parse_fz_gzip_spans(mmap)?;
+    let Some(parsed) = parse_fz_gzip_spans(mmap) else {
+        return crate::archive::codecs::deflate_rapid::try_extract_external_gzip_rapid(
+            mmap,
+            destination,
+            should_cancel,
+        );
+    };
     let non_final_count = parsed.chunks.len() - 1;
     let non_final_bytes = non_final_count.checked_mul(GZIP_CHUNK_BYTES)?;
     let (last_buf, last_crc) = parsed.last_decoded;
@@ -4600,7 +4632,9 @@ pub(crate) fn try_extract_gzip_mmap_parallel(
 }
 
 pub(crate) fn try_test_gzip_mmap_parallel(mmap: &[u8]) -> Option<io::Result<u64>> {
-    let parsed = parse_fz_gzip_spans(mmap)?;
+    let Some(parsed) = parse_fz_gzip_spans(mmap) else {
+        return crate::archive::codecs::deflate_rapid::try_test_external_gzip_rapid(mmap);
+    };
     let non_final_count = parsed.chunks.len() - 1;
     let non_final_chunks = &parsed.chunks[..non_final_count];
     let (last_buf, last_crc) = parsed.last_decoded;

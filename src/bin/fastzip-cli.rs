@@ -100,6 +100,11 @@ enum Command {
         format: Option<ArchiveFormatArg>,
         #[arg(long)]
         sfx: bool,
+        #[arg(
+            long,
+            help = "Enable modern 7Z/XZ filters (ARM64/RISC-V BCJ, 128 MiB Ultra dict; requires 7-Zip >= 23.00)"
+        )]
+        modern_7z: bool,
     },
     Formats,
     Backends,
@@ -360,6 +365,7 @@ fn run() -> Result<()> {
             preset,
             format,
             sfx,
+            modern_7z,
         } => {
             let split_volume_size = volume_size
                 .as_deref()
@@ -422,6 +428,7 @@ fn run() -> Result<()> {
                 encrypt_file_names: preset_encrypt.unwrap_or(encrypt_file_names),
                 split_volume_size,
                 sfx,
+                modern_7z,
             };
             if is_stdout_path(&output) {
                 let report = service.compress_to_stdout(&inputs, options)?;

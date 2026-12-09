@@ -504,9 +504,16 @@ pub(crate) fn open_parallel_gzip_reader_for_path(path: &Path) -> Result<(Box<dyn
         let file = buf_reader.into_inner();
         if threads > 1
             && let Some(mmap) = try_mmap_file(&file)
-            && let Some(par) = ParallelGzipReader::try_from_mmap(Arc::new(mmap), threads)
         {
-            return Ok((Box::new(par), logical_path));
+            let mmap = Arc::new(mmap);
+            if let Some(par) = ParallelGzipReader::try_from_mmap(Arc::clone(&mmap), threads) {
+                return Ok((Box::new(par), logical_path));
+            }
+            if let Some(rapid) =
+                crate::archive::codecs::deflate_rapid::RapidGzipReader::try_from_mmap(mmap, threads)
+            {
+                return Ok((Box::new(rapid), logical_path));
+            }
         }
         let reopened = BufReader::with_capacity(ARCHIVE_IO_BUF_BYTES, file);
         return Ok((Box::new(MultiGzDecoder::new(reopened)), logical_path));
@@ -1761,6 +1768,7 @@ mod tests {
                     encrypt_file_names: false,
                     split_volume_size: None,
                     sfx: false,
+                    modern_7z: false,
                 },
                 &mut |_| {},
                 &mut || false,
@@ -1812,6 +1820,7 @@ mod tests {
                     encrypt_file_names: true,
                     split_volume_size: None,
                     sfx: false,
+                    modern_7z: false,
                 },
                 &mut |_| {},
                 &mut || false,
@@ -1871,6 +1880,7 @@ mod tests {
                         encrypt_file_names: false,
                         split_volume_size: None,
                         sfx: false,
+                        modern_7z: false,
                     },
                     &mut |_| {},
                     &mut || false,
@@ -1974,6 +1984,7 @@ mod tests {
                     encrypt_file_names: false,
                     split_volume_size: None,
                     sfx: false,
+                    modern_7z: false,
                 },
                 &mut |_| {},
                 &mut || false,
@@ -2032,6 +2043,7 @@ mod tests {
                     encrypt_file_names: false,
                     split_volume_size: None,
                     sfx: false,
+                    modern_7z: false,
                 },
                 &mut |_| {},
                 &mut || false,
@@ -2119,6 +2131,7 @@ mod tests {
                     encrypt_file_names: false,
                     split_volume_size: None,
                     sfx: false,
+                    modern_7z: false,
                 },
                 &mut |_| {},
                 &mut || false,
