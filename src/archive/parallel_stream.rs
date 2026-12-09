@@ -3539,10 +3539,6 @@ pub(crate) fn try_extract_lz4_mmap_parallel(
     should_cancel: &mut impl FnMut() -> bool,
 ) -> Option<io::Result<u64>> {
     let frame = parse_lz4_single_frame_blocks(mmap)?;
-    #[cfg(unix)]
-    if frame.expected_content_crc.is_some() {
-        return None;
-    }
     let non_final_count = frame.blocks.len() - 1;
     let last_meta = frame.blocks[non_final_count];
     let mut last_buf = vec![0u8; frame.max_block_bytes];
@@ -3623,6 +3619,42 @@ pub(crate) fn try_extract_lz4_mmap_parallel(
         }
 
         drop(sink);
+
+        if let Some(expected_crc) = frame.expected_content_crc {
+            let mut verify_file = match super::platform::open_file_sequential(destination) {
+                Ok(f) => f,
+                Err(err) => {
+                    let _ = std::fs::remove_file(destination);
+                    return Some(Err(err));
+                }
+            };
+            let mut hasher = XxHash32::with_seed(0);
+            let mut buf = vec![0u8; 4 * 1024 * 1024];
+            loop {
+                let n = match verify_file.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        drop(verify_file);
+                        let _ = std::fs::remove_file(destination);
+                        return Some(Err(err));
+                    }
+                };
+                if n == 0 {
+                    break;
+                }
+                hasher.write(&buf[..n]);
+            }
+            if hasher.finish_32() != expected_crc {
+                drop(verify_file);
+                let _ = std::fs::remove_file(destination);
+                return Some(Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "LZ4 frame content checksum mismatch",
+                )));
+            }
+        }
+
         if should_cancel() {
             let _ = std::fs::remove_file(destination);
             return Some(Err(io::Error::new(
