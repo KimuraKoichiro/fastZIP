@@ -2451,6 +2451,68 @@ mod tests {
             });
         assert_eq!(cancel_res.unwrap_err().kind(), io::ErrorKind::Interrupted);
     }
+
+    #[test]
+    fn zstd_mmap_test_reuses_tls_buffer_from_small_to_large_frame() {
+        let sizes = [200 * 1024usize, 300 * 1024usize, 512 * 1024usize];
+        let mut concatenated = Vec::new();
+        for (frame_idx, &sz) in sizes.iter().enumerate() {
+            let mut frame_data = vec![0u8; sz];
+            for (i, byte) in frame_data.iter_mut().enumerate() {
+                *byte = ((i * 31 + frame_idx * 17 + (i >> 8)) & 0xFF) as u8;
+            }
+            let compressed = zstd::bulk::compress(&frame_data, 3).unwrap();
+            concatenated.extend_from_slice(&compressed);
+        }
+
+        let expected_total: u64 = sizes.iter().map(|&sz| sz as u64).sum();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            assert_eq!(
+                try_test_zstd_mmap_parallel(&concatenated).unwrap().unwrap(),
+                expected_total
+            );
+
+            let small_input: Vec<u8> = (0..100 * 1024usize)
+                .map(|i| ((i * 13 + (i >> 7)) & 0xFF) as u8)
+                .collect();
+            let large_input: Vec<u8> = (0..512 * 1024usize)
+                .map(|i| ((i * 29 + (i >> 9)) & 0xFF) as u8)
+                .collect();
+
+            let mut small_out = Vec::new();
+            compress_zstd_mmap_parallel(
+                &small_input,
+                &mut small_out,
+                3,
+                1,
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+
+            let mut large_out = Vec::new();
+            compress_zstd_mmap_parallel(
+                &large_input,
+                &mut large_out,
+                3,
+                1,
+                &mut |_| {},
+                &mut || false,
+            )
+            .unwrap();
+
+            let mut decoded = Vec::new();
+            zstd::stream::Decoder::new(&large_out[..])
+                .unwrap()
+                .read_to_end(&mut decoded)
+                .unwrap();
+            assert_eq!(decoded, large_input);
+        });
+    }
 }
 
 const ZSTD_PAR_DECODE_MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
@@ -2528,7 +2590,7 @@ pub(crate) fn compress_zstd_mmap_parallel<W: Write>(
                         scratch.clear();
                         let needed = zstd_safe::compress_bound(slice.len());
                         if scratch.capacity() < needed {
-                            scratch.reserve(needed - scratch.capacity());
+                            scratch.reserve(needed);
                         }
                         let written = comp.compress_to_buffer(slice, scratch)?;
                         Ok((scratch[..written].to_vec(), slice.len() as u64))
@@ -2881,7 +2943,7 @@ fn zstd_write_worker_loop(
         scratch.clear();
         let needed = zstd_safe::compress_bound(job.data.len());
         if scratch.capacity() < needed {
-            scratch.reserve(needed - scratch.capacity());
+            scratch.reserve(needed);
         }
         let outcome = compressor
             .compress_to_buffer(&job.data, &mut scratch)
@@ -3077,7 +3139,7 @@ pub(crate) fn try_test_zstd_mmap_parallel(mmap: &[u8]) -> Option<io::Result<u64>
                 let (dec, buf) = slot.as_mut().expect("zstd context initialized");
                 buf.clear();
                 if buf.capacity() < span.uncomp_len {
-                    buf.reserve(span.uncomp_len - buf.capacity());
+                    buf.reserve(span.uncomp_len);
                 }
                 let src = &mmap[span.offset..span.offset + span.comp_len];
                 let written = dec.decompress_to_buffer(src, buf)?;
