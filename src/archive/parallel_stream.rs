@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
+#[cfg(not(unix))]
 use std::fs::OpenOptions;
 use std::hash::Hasher;
 use std::io::{self, Cursor, Read, Write};
@@ -16,7 +17,9 @@ use flate2::{
 };
 use lz4_flex::block::{compress_into, decompress_into, get_maximum_output_size};
 use lz4_flex::frame::FrameDecoder as Lz4FrameDecoder;
-use memmap2::{Mmap, MmapMut};
+use memmap2::Mmap;
+#[cfg(not(unix))]
+use memmap2::MmapMut;
 use rayon::prelude::*;
 use twox_hash::XxHash32;
 use zstd::bulk::{Compressor as ZstdBulkCompressor, Decompressor as ZstdBulkDecompressor};
@@ -51,15 +54,230 @@ const LZ4_FLG_INDEP_BLOCK_CRC_AND_SIZE: u8 =
 const LZ4_BD_MAX_4MB: u8 = 0x70;
 const LZ4_UNCOMPRESSED_BIT: u32 = 0x8000_0000;
 
-fn run_in_rayon_pool<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
-    let target = threads.max(1);
-    if target >= rayon::current_num_threads() {
-        return f();
+struct OrderedPipelineState {
+    next_claim: usize,
+    next_write: usize,
+}
+
+pub(crate) fn run_ordered_mmap_pipeline<S, T, Init, Work, Consume>(
+    total_items: usize,
+    worker_count: usize,
+    max_inflight: usize,
+    should_cancel: &mut impl FnMut() -> bool,
+    init_state: Init,
+    work: Work,
+    mut consume: Consume,
+) -> io::Result<()>
+where
+    S: Send,
+    T: Send,
+    Init: Fn() -> io::Result<S> + Sync,
+    Work: Fn(&mut S, usize) -> io::Result<T> + Sync,
+    Consume: FnMut(T) -> io::Result<()>,
+{
+    if total_items == 0 {
+        return Ok(());
     }
-    match rayon::ThreadPoolBuilder::new().num_threads(target).build() {
-        Ok(pool) => pool.install(f),
-        Err(_) => f(),
+    if should_cancel() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Operation canceled",
+        ));
     }
+
+    let workers = worker_count.max(1).min(total_items);
+    if workers <= 1 || total_items <= 1 {
+        super::platform::configure_worker_thread();
+        let mut state = init_state()?;
+        for idx in 0..total_items {
+            if should_cancel() {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Operation canceled",
+                ));
+            }
+            let item = work(&mut state, idx)?;
+            consume(item)?;
+        }
+        return Ok(());
+    }
+
+    let inflight_limit = max_inflight.max(workers);
+    let shared = Arc::new((
+        Mutex::new(OrderedPipelineState {
+            next_claim: 0,
+            next_write: 0,
+        }),
+        Condvar::new(),
+    ));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel::<(usize, io::Result<T>)>();
+
+    let init_ref = &init_state;
+    let work_ref = &work;
+
+    std::thread::scope(|scope| -> io::Result<()> {
+        for _ in 0..workers {
+            let shared = Arc::clone(&shared);
+            let cancel = Arc::clone(&cancel);
+            let tx = tx.clone();
+            scope.spawn(move || {
+                super::platform::configure_worker_thread();
+                let mut local = match init_ref() {
+                    Ok(state) => state,
+                    Err(err) => {
+                        cancel.store(true, Ordering::Relaxed);
+                        let (lock, cvar) = &*shared;
+                        if let Ok(_g) = lock.lock() {
+                            cvar.notify_all();
+                        }
+                        let _ = tx.send((usize::MAX, Err(err)));
+                        return;
+                    }
+                };
+
+                loop {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = {
+                        let (lock, cvar) = &*shared;
+                        let Ok(mut guard) = lock.lock() else {
+                            break;
+                        };
+                        while !cancel.load(Ordering::Relaxed)
+                            && guard.next_claim < total_items
+                            && guard.next_claim.saturating_sub(guard.next_write) >= inflight_limit
+                        {
+                            guard = match cvar.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            };
+                        }
+                        if cancel.load(Ordering::Relaxed) || guard.next_claim >= total_items {
+                            break;
+                        }
+                        let claimed = guard.next_claim;
+                        guard.next_claim += 1;
+                        claimed
+                    };
+
+                    let res = work_ref(&mut local, idx);
+                    let failed = res.is_err();
+                    if failed {
+                        cancel.store(true, Ordering::Relaxed);
+                        let (lock, cvar) = &*shared;
+                        if let Ok(_g) = lock.lock() {
+                            cvar.notify_all();
+                        }
+                    }
+                    if tx.send((idx, res)).is_err() || failed {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+
+        let mut next_write = 0usize;
+        let mut pending: BTreeMap<usize, T> = BTreeMap::new();
+
+        while next_write < total_items {
+            let msg = match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(msg) => Some(msg),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if should_cancel() {
+                        cancel.store(true, Ordering::Relaxed);
+                        let (lock, cvar) = &*shared;
+                        if let Ok(_g) = lock.lock() {
+                            cvar.notify_all();
+                        }
+                        return Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "Operation canceled",
+                        ));
+                    }
+                    None
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    cancel.store(true, Ordering::Relaxed);
+                    let (lock, cvar) = &*shared;
+                    if let Ok(_g) = lock.lock() {
+                        cvar.notify_all();
+                    }
+                    return Err(io::Error::other(
+                        "Parallel mmap pipeline exited unexpectedly",
+                    ));
+                }
+            };
+
+            if let Some((idx, res)) = msg {
+                match res {
+                    Ok(item) => {
+                        pending.insert(idx, item);
+                    }
+                    Err(err) => {
+                        cancel.store(true, Ordering::Relaxed);
+                        let (lock, cvar) = &*shared;
+                        if let Ok(_g) = lock.lock() {
+                            cvar.notify_all();
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+
+            while let Ok((idx, res)) = rx.try_recv() {
+                match res {
+                    Ok(item) => {
+                        pending.insert(idx, item);
+                    }
+                    Err(err) => {
+                        cancel.store(true, Ordering::Relaxed);
+                        let (lock, cvar) = &*shared;
+                        if let Ok(_g) = lock.lock() {
+                            cvar.notify_all();
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+
+            let prev_write = next_write;
+            while let Some(item) = pending.remove(&next_write) {
+                if let Err(err) = consume(item) {
+                    cancel.store(true, Ordering::Relaxed);
+                    let (lock, cvar) = &*shared;
+                    if let Ok(_g) = lock.lock() {
+                        cvar.notify_all();
+                    }
+                    return Err(err);
+                }
+                next_write += 1;
+                if should_cancel() {
+                    cancel.store(true, Ordering::Relaxed);
+                    let (lock, cvar) = &*shared;
+                    if let Ok(_g) = lock.lock() {
+                        cvar.notify_all();
+                    }
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "Operation canceled",
+                    ));
+                }
+            }
+
+            if next_write != prev_write {
+                let (lock, cvar) = &*shared;
+                if let Ok(mut guard) = lock.lock() {
+                    guard.next_write = next_write;
+                    cvar.notify_all();
+                }
+            }
+        }
+
+        Ok(())
+    })
 }
 
 pub(crate) fn parallel_decode_threads() -> usize {
@@ -585,71 +803,52 @@ pub(crate) fn compress_gzip_mmap_parallel<W: Write>(
         return Ok(());
     }
 
-    let worker_count = threads.clamp(1, 32);
+    let requested_workers = threads.clamp(1, 32);
+    let worker_count = if independent_chunks {
+        requested_workers
+    } else {
+        super::platform::HardwareTopology::current().heavy_compress_threads(requested_workers)
+    };
     let total_chunks = mmap.len().div_ceil(GZIP_CHUNK_BYTES);
-    let wave_size = worker_count.saturating_mul(2).max(2);
+    let max_inflight = worker_count.saturating_mul(2).max(2);
     let mut combined_crc = Crc32Hasher::new();
 
-    for wave_start_idx in (0..total_chunks).step_by(wave_size) {
-        if should_cancel() {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Operation canceled",
-            ));
-        }
-        let wave_end_idx = (wave_start_idx + wave_size).min(total_chunks);
-        let results: io::Result<Vec<(Vec<u8>, Crc32Hasher, u64)>> =
-            run_in_rayon_pool(worker_count, || {
-                (wave_start_idx..wave_end_idx)
-                    .into_par_iter()
-                    .map(|idx| {
-                        thread_local! {
-                            static GZ_MMAP_COMP: RefCell<Option<(u32, Compress, Vec<u8>)>> =
-                                const { RefCell::new(None) };
-                        }
-                        let start = idx * GZIP_CHUNK_BYTES;
-                        let end = (start + GZIP_CHUNK_BYTES).min(mmap.len());
-                        let is_last = idx + 1 == total_chunks;
-                        let dict = (!independent_chunks && start > 0)
-                            .then(|| &mmap[start.saturating_sub(GZIP_DICT_BYTES)..start]);
-                        GZ_MMAP_COMP.with(|cell| {
-                            let mut slot = cell.borrow_mut();
-                            let reset = match slot.as_ref() {
-                                Some((lvl, _, _)) => *lvl != level,
-                                None => true,
-                            };
-                            if reset {
-                                *slot = Some((
-                                    level,
-                                    Compress::new(Compression::new(level), false),
-                                    vec![0u8; GZIP_SCRATCH_BYTES],
-                                ));
-                            }
-                            let (_, comp, scratch) = slot.as_mut().expect("gzip ctx initialized");
-                            let (compressed, crc) = deflate_raw_slice(
-                                &mmap[start..end],
-                                dict,
-                                is_last,
-                                comp,
-                                scratch,
-                                independent_chunks,
-                            )?;
-                            Ok((compressed, crc, (end - start) as u64))
-                        })
-                    })
-                    .collect()
-            });
-
-        let mut wave_bytes = 0u64;
-        for (compressed, crc, raw_len) in results? {
+    run_ordered_mmap_pipeline(
+        total_chunks,
+        worker_count,
+        max_inflight,
+        should_cancel,
+        || {
+            Ok((
+                Compress::new(Compression::new(level), false),
+                vec![0u8; GZIP_SCRATCH_BYTES],
+            ))
+        },
+        |(comp, scratch), idx| {
+            let start = idx * GZIP_CHUNK_BYTES;
+            let end = (start + GZIP_CHUNK_BYTES).min(mmap.len());
+            let is_last = idx + 1 == total_chunks;
+            let dict = (!independent_chunks && start > 0)
+                .then(|| &mmap[start.saturating_sub(GZIP_DICT_BYTES)..start]);
+            let (compressed, crc) = deflate_raw_slice(
+                &mmap[start..end],
+                dict,
+                is_last,
+                comp,
+                scratch,
+                independent_chunks,
+            )?;
+            Ok((compressed, crc, (end - start) as u64))
+        },
+        |(compressed, crc, raw_len)| {
             writer.write_all(&compressed)?;
             combined_crc.combine(&crc);
-            wave_bytes += raw_len;
-        }
-        if wave_bytes > 0 {
-            progress(wave_bytes);
-        }
-    }
+            if raw_len > 0 {
+                progress(raw_len);
+            }
+            Ok(())
+        },
+    )?;
 
     let mut trailer = [0u8; 8];
     trailer[..4].copy_from_slice(&combined_crc.finalize().to_le_bytes());
@@ -674,45 +873,37 @@ pub(crate) fn compress_bzip2_mmap_parallel<W: Write>(
         return Ok(());
     }
 
-    let worker_count = threads.clamp(1, 32);
-    let wave_size = worker_count.saturating_mul(2).max(2);
+    let worker_count =
+        super::platform::HardwareTopology::current().heavy_compress_threads(threads.clamp(1, 32));
+    let max_inflight = worker_count.saturating_mul(2).max(2);
     let total_chunks = mmap.len().div_ceil(BZIP2_BLOCK_BYTES);
 
-    for wave_start_idx in (0..total_chunks).step_by(wave_size) {
-        if should_cancel() {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Operation canceled",
-            ));
-        }
-        let wave_end_idx = (wave_start_idx + wave_size).min(total_chunks);
-        let results: io::Result<Vec<(Vec<u8>, u64)>> = run_in_rayon_pool(worker_count, || {
-            (wave_start_idx..wave_end_idx)
-                .into_par_iter()
-                .map(|idx| {
-                    let start = idx * BZIP2_BLOCK_BYTES;
-                    let end = (start + BZIP2_BLOCK_BYTES).min(mmap.len());
-                    let slice = &mmap[start..end];
-                    let mut encoder = BzEncoder::new(
-                        Vec::with_capacity(slice.len() / 2 + 256),
-                        BzCompression::new(level),
-                    );
-                    encoder.write_all(slice)?;
-                    let compressed = encoder.finish()?;
-                    Ok((compressed, slice.len() as u64))
-                })
-                .collect()
-        });
-
-        let mut wave_bytes = 0u64;
-        for (compressed, raw_len) in results? {
+    run_ordered_mmap_pipeline(
+        total_chunks,
+        worker_count,
+        max_inflight,
+        should_cancel,
+        || Ok(()),
+        |_, idx| {
+            let start = idx * BZIP2_BLOCK_BYTES;
+            let end = (start + BZIP2_BLOCK_BYTES).min(mmap.len());
+            let slice = &mmap[start..end];
+            let mut encoder = BzEncoder::new(
+                Vec::with_capacity(slice.len() / 2 + 256),
+                BzCompression::new(level),
+            );
+            encoder.write_all(slice)?;
+            let compressed = encoder.finish()?;
+            Ok((compressed, slice.len() as u64))
+        },
+        |(compressed, raw_len)| {
             writer.write_all(&compressed)?;
-            wave_bytes += raw_len;
-        }
-        if wave_bytes > 0 {
-            progress(wave_bytes);
-        }
-    }
+            if raw_len > 0 {
+                progress(raw_len);
+            }
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 
@@ -1194,65 +1385,43 @@ pub(crate) fn compress_lz4_mmap_parallel<W: Write>(
 
     let worker_count = threads.clamp(1, 32);
     let total_blocks = mmap.len().div_ceil(LZ4_BLOCK_BYTES);
-    let wave_size = worker_count.saturating_mul(2).max(2);
+    let max_inflight = worker_count.saturating_mul(2).max(2);
+    let max_out = get_maximum_output_size(LZ4_BLOCK_BYTES);
 
-    for wave_start_idx in (0..total_blocks).step_by(wave_size) {
-        if should_cancel() {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Operation canceled",
-            ));
-        }
-        let wave_end_idx = (wave_start_idx + wave_size).min(total_blocks);
-        let results: io::Result<Vec<(u32, Option<Vec<u8>>, u32, usize, usize)>> = run_in_rayon_pool(
-            worker_count,
-            || {
-                (wave_start_idx..wave_end_idx)
-                    .into_par_iter()
-                    .map(|idx| {
-                        thread_local! {
-                            static LZ4_MMAP_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-                        }
-                        let start = idx * LZ4_BLOCK_BYTES;
-                        let end = (start + LZ4_BLOCK_BYTES).min(mmap.len());
-                        let slice = &mmap[start..end];
-                        let raw_len = slice.len();
-                        LZ4_MMAP_SCRATCH.with(|cell| {
-                            let mut scratch = cell.borrow_mut();
-                            let max_out = get_maximum_output_size(LZ4_BLOCK_BYTES);
-                            if scratch.len() < max_out {
-                                scratch.resize(max_out, 0);
-                            }
-                            let comp_len = compress_into(slice, &mut scratch).map_err(|e| {
-                                io::Error::other(format!("LZ4 block compression error: {e}"))
-                            })?;
-                            if comp_len < raw_len {
-                                let crc = XxHash32::oneshot(0, &scratch[..comp_len]);
-                                Ok((
-                                    comp_len as u32,
-                                    Some(scratch[..comp_len].to_vec()),
-                                    crc,
-                                    start,
-                                    end,
-                                ))
-                            } else {
-                                let crc = XxHash32::oneshot(0, slice);
-                                Ok((
-                                    LZ4_UNCOMPRESSED_BIT | (raw_len as u32),
-                                    None,
-                                    crc,
-                                    start,
-                                    end,
-                                ))
-                            }
-                        })
-                    })
-                    .collect()
-            },
-        );
-
-        let mut wave_bytes = 0u64;
-        for (hdr, comp_opt, crc, start, end) in results? {
+    run_ordered_mmap_pipeline(
+        total_blocks,
+        worker_count,
+        max_inflight,
+        should_cancel,
+        || Ok(vec![0u8; max_out]),
+        |scratch, idx| {
+            let start = idx * LZ4_BLOCK_BYTES;
+            let end = (start + LZ4_BLOCK_BYTES).min(mmap.len());
+            let slice = &mmap[start..end];
+            let raw_len = slice.len();
+            let comp_len = compress_into(slice, scratch)
+                .map_err(|e| io::Error::other(format!("LZ4 block compression error: {e}")))?;
+            if comp_len < raw_len {
+                let crc = XxHash32::oneshot(0, &scratch[..comp_len]);
+                Ok((
+                    comp_len as u32,
+                    Some(scratch[..comp_len].to_vec()),
+                    crc,
+                    start,
+                    end,
+                ))
+            } else {
+                let crc = XxHash32::oneshot(0, slice);
+                Ok((
+                    LZ4_UNCOMPRESSED_BIT | (raw_len as u32),
+                    None,
+                    crc,
+                    start,
+                    end,
+                ))
+            }
+        },
+        |(hdr, comp_opt, crc, start, end)| {
             writer.write_all(&hdr.to_le_bytes())?;
             if let Some(comp) = comp_opt {
                 writer.write_all(&comp)?;
@@ -1260,12 +1429,13 @@ pub(crate) fn compress_lz4_mmap_parallel<W: Write>(
                 writer.write_all(&mmap[start..end])?;
             }
             writer.write_all(&crc.to_le_bytes())?;
-            wave_bytes += (end - start) as u64;
-        }
-        if wave_bytes > 0 {
-            progress(wave_bytes);
-        }
-    }
+            let raw_len = (end - start) as u64;
+            if raw_len > 0 {
+                progress(raw_len);
+            }
+            Ok(())
+        },
+    )?;
 
     writer.write_all(&[0u8; 4])?;
     Ok(())
@@ -2546,69 +2716,49 @@ pub(crate) fn compress_zstd_mmap_parallel<W: Write>(
         return Ok(());
     }
 
-    let (frame_bytes, worker_count) = zstd_parallel_profile(level, threads);
+    let (frame_bytes, raw_workers) = zstd_parallel_profile(level, threads);
+    let worker_count = if level >= 10 {
+        super::platform::HardwareTopology::current().heavy_compress_threads(raw_workers)
+    } else {
+        raw_workers
+    };
     let total_frames = mmap.len().div_ceil(frame_bytes);
-    let wave_size = worker_count.max(1);
+    let max_inflight = worker_count.saturating_mul(2).max(2);
 
-    for wave_start_idx in (0..total_frames).step_by(wave_size) {
-        if should_cancel() {
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Operation canceled",
-            ));
-        }
-        let wave_end_idx = (wave_start_idx + wave_size).min(total_frames);
-        let results: io::Result<Vec<(Vec<u8>, u64)>> = run_in_rayon_pool(worker_count, || {
-            (wave_start_idx..wave_end_idx)
-                .into_par_iter()
-                .map(|idx| {
-                    thread_local! {
-                        static ZSTD_MMAP_COMP: RefCell<Option<(i32, usize, ZstdBulkCompressor<'static>, Vec<u8>)>> =
-                            const { RefCell::new(None) };
-                    }
-                    let start = idx * frame_bytes;
-                    let end = (start + frame_bytes).min(mmap.len());
-                    let slice = &mmap[start..end];
-                    ZSTD_MMAP_COMP.with(|cell| {
-                        let mut slot = cell.borrow_mut();
-                        let reset = match slot.as_ref() {
-                            Some((lvl, fb, _, _)) => *lvl != level || *fb != frame_bytes,
-                            None => true,
-                        };
-                        if reset {
-                            let mut comp = ZstdBulkCompressor::new(level)?;
-                            let _ = comp.include_checksum(true);
-                            if frame_bytes >= 16 * 1024 * 1024 {
-                                let _ = comp.long_distance_matching(true);
-                            }
-                            let scratch =
-                                Vec::with_capacity(zstd_safe::compress_bound(frame_bytes));
-                            *slot = Some((level, frame_bytes, comp, scratch));
-                        }
-                        let (_, _, comp, scratch) =
-                            slot.as_mut().expect("zstd mmap compressor initialized");
-                        scratch.clear();
-                        let needed = zstd_safe::compress_bound(slice.len());
-                        if scratch.capacity() < needed {
-                            scratch.reserve(needed);
-                        }
-                        let written = comp.compress_to_buffer(slice, scratch)?;
-                        Ok((scratch[..written].to_vec(), slice.len() as u64))
-                    })
-                })
-                .collect()
-        });
-
-        let mut wave_bytes = 0u64;
-        for (compressed, raw_len) in results? {
+    run_ordered_mmap_pipeline(
+        total_frames,
+        worker_count,
+        max_inflight,
+        should_cancel,
+        || {
+            let mut comp = ZstdBulkCompressor::new(level)?;
+            let _ = comp.include_checksum(true);
+            if frame_bytes >= 16 * 1024 * 1024 {
+                let _ = comp.long_distance_matching(true);
+            }
+            let scratch = Vec::with_capacity(zstd_safe::compress_bound(frame_bytes));
+            Ok((comp, scratch))
+        },
+        |(comp, scratch), idx| {
+            let start = idx * frame_bytes;
+            let end = (start + frame_bytes).min(mmap.len());
+            let slice = &mmap[start..end];
+            scratch.clear();
+            let needed = zstd_safe::compress_bound(slice.len());
+            if scratch.capacity() < needed {
+                scratch.reserve(needed);
+            }
+            let written = comp.compress_to_buffer(slice, scratch)?;
+            Ok((scratch[..written].to_vec(), slice.len() as u64))
+        },
+        |(compressed, raw_len)| {
             writer.write_all(&compressed)?;
-            wave_bytes += raw_len;
-        }
-        if wave_bytes > 0 {
-            progress(wave_bytes);
-        }
-    }
-    Ok(())
+            if raw_len > 0 {
+                progress(raw_len);
+            }
+            Ok(())
+        },
+    )
 }
 
 struct ZstdWriteJob {
@@ -3040,86 +3190,153 @@ pub(crate) fn try_extract_zstd_mmap_parallel(
         )));
     }
 
-    let out_file = match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(destination)
+    #[cfg(unix)]
     {
-        Ok(f) => f,
-        Err(_) => return None,
-    };
-    if out_file.set_len(total_uncomp as u64).is_err() {
-        drop(out_file);
-        let _ = std::fs::remove_file(destination);
-        return None;
+        let sink = match super::platform::ParallelFileSink::open(destination, total_uncomp as u64) {
+            Ok(s) => s,
+            Err(_) => return None,
+        };
+
+        let mut offsets = Vec::with_capacity(frames.len());
+        let mut cursor = 0u64;
+        for span in &frames {
+            offsets.push((*span, cursor));
+            cursor += span.uncomp_len as u64;
+        }
+
+        let decode_res: io::Result<()> = offsets.into_par_iter().try_for_each(|(span, out_off)| {
+            super::platform::configure_worker_thread();
+            if span.uncomp_len == 0 {
+                return Ok(());
+            }
+            thread_local! {
+                static ZSTD_SINK_CTX: RefCell<Option<(ZstdBulkDecompressor<'static>, Vec<u8>)>> =
+                    const { RefCell::new(None) };
+            }
+            ZSTD_SINK_CTX.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some((ZstdBulkDecompressor::new()?, Vec::new()));
+                }
+                let (dec, buf) = slot.as_mut().expect("zstd context initialized");
+                buf.clear();
+                if buf.capacity() < span.uncomp_len {
+                    buf.reserve(span.uncomp_len);
+                }
+                let src = &mmap[span.offset..span.offset + span.comp_len];
+                let written = dec.decompress_to_buffer(src, buf)?;
+                if written != span.uncomp_len {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "ZSTD frame decompressed size mismatch: expected {}, got {written}",
+                            span.uncomp_len
+                        ),
+                    ));
+                }
+                sink.write_chunk(out_off, &buf[..written])
+            })
+        });
+
+        drop(sink);
+
+        if let Err(err) = decode_res {
+            let _ = std::fs::remove_file(destination);
+            return Some(Err(err));
+        }
+        if should_cancel() {
+            let _ = std::fs::remove_file(destination);
+            return Some(Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Operation canceled",
+            )));
+        }
+        Some(Ok(total_uncomp as u64))
     }
-    let mut out_mmap = match unsafe { MmapMut::map_mut(&out_file) } {
-        Ok(m) => m,
-        Err(_) => {
+
+    #[cfg(not(unix))]
+    {
+        let out_file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(destination)
+        {
+            Ok(f) => f,
+            Err(_) => return None,
+        };
+        if super::platform::preallocate_and_set_len(&out_file, total_uncomp as u64).is_err() {
             drop(out_file);
             let _ = std::fs::remove_file(destination);
             return None;
         }
-    };
-
-    let mut work: Vec<(ZstdFrameSpan, &mut [u8])> = Vec::with_capacity(frames.len());
-    let mut rest = &mut out_mmap[..total_uncomp];
-    for span in &frames {
-        let (chunk, next) = rest.split_at_mut(span.uncomp_len);
-        work.push((*span, chunk));
-        rest = next;
-    }
-
-    let decode_res: io::Result<()> = work.into_par_iter().try_for_each(|(span, dst)| {
-        thread_local! {
-            static ZSTD_DECOMP: RefCell<Option<ZstdBulkDecompressor<'static>>> =
-                const { RefCell::new(None) };
-        }
-        if span.uncomp_len == 0 {
-            return Ok(());
-        }
-        ZSTD_DECOMP.with(|cell| {
-            let mut slot = cell.borrow_mut();
-            let dec = match slot.as_mut() {
-                Some(d) => d,
-                None => {
-                    let d = ZstdBulkDecompressor::new()?;
-                    *slot = Some(d);
-                    slot.as_mut().expect("decompressor initialized")
-                }
-            };
-            let src = &mmap[span.offset..span.offset + span.comp_len];
-            let written = dec.decompress_to_buffer(src, dst)?;
-            if written != span.uncomp_len {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "ZSTD frame decompressed size mismatch: expected {}, got {written}",
-                        span.uncomp_len
-                    ),
-                ));
+        let mut out_mmap = match unsafe { MmapMut::map_mut(&out_file) } {
+            Ok(m) => m,
+            Err(_) => {
+                drop(out_file);
+                let _ = std::fs::remove_file(destination);
+                return None;
             }
-            Ok(())
-        })
-    });
+        };
 
-    drop(out_mmap);
-    drop(out_file);
+        let mut work: Vec<(ZstdFrameSpan, &mut [u8])> = Vec::with_capacity(frames.len());
+        let mut rest = &mut out_mmap[..total_uncomp];
+        for span in &frames {
+            let (chunk, next) = rest.split_at_mut(span.uncomp_len);
+            work.push((*span, chunk));
+            rest = next;
+        }
 
-    if let Err(err) = decode_res {
-        let _ = std::fs::remove_file(destination);
-        return Some(Err(err));
+        let decode_res: io::Result<()> = work.into_par_iter().try_for_each(|(span, dst)| {
+            thread_local! {
+                static ZSTD_DECOMP: RefCell<Option<ZstdBulkDecompressor<'static>>> =
+                    const { RefCell::new(None) };
+            }
+            if span.uncomp_len == 0 {
+                return Ok(());
+            }
+            ZSTD_DECOMP.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                let dec = match slot.as_mut() {
+                    Some(d) => d,
+                    None => {
+                        let d = ZstdBulkDecompressor::new()?;
+                        *slot = Some(d);
+                        slot.as_mut().expect("decompressor initialized")
+                    }
+                };
+                let src = &mmap[span.offset..span.offset + span.comp_len];
+                let written = dec.decompress_to_buffer(src, dst)?;
+                if written != span.uncomp_len {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "ZSTD frame decompressed size mismatch: expected {}, got {written}",
+                            span.uncomp_len
+                        ),
+                    ));
+                }
+                Ok(())
+            })
+        });
+
+        drop(out_mmap);
+        drop(out_file);
+
+        if let Err(err) = decode_res {
+            let _ = std::fs::remove_file(destination);
+            return Some(Err(err));
+        }
+        if should_cancel() {
+            let _ = std::fs::remove_file(destination);
+            return Some(Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Operation canceled",
+            )));
+        }
+        Some(Ok(total_uncomp as u64))
     }
-    if should_cancel() {
-        let _ = std::fs::remove_file(destination);
-        return Some(Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "Operation canceled",
-        )));
-    }
-    Some(Ok(total_uncomp as u64))
 }
 
 pub(crate) fn try_test_zstd_mmap_parallel(mmap: &[u8]) -> Option<io::Result<u64>> {
@@ -3322,6 +3539,10 @@ pub(crate) fn try_extract_lz4_mmap_parallel(
     should_cancel: &mut impl FnMut() -> bool,
 ) -> Option<io::Result<u64>> {
     let frame = parse_lz4_single_frame_blocks(mmap)?;
+    #[cfg(unix)]
+    if frame.expected_content_crc.is_some() {
+        return None;
+    }
     let non_final_count = frame.blocks.len() - 1;
     let last_meta = frame.blocks[non_final_count];
     let mut last_buf = vec![0u8; frame.max_block_bytes];
@@ -3347,84 +3568,152 @@ pub(crate) fn try_extract_lz4_mmap_parallel(
         )));
     }
 
-    let out_file = match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(destination)
+    #[cfg(unix)]
     {
-        Ok(f) => f,
-        Err(_) => return None,
-    };
-    if out_file.set_len(expected_total as u64).is_err() {
-        drop(out_file);
-        let _ = std::fs::remove_file(destination);
-        return None;
-    }
-    let mut out_mmap = match unsafe { MmapMut::map_mut(&out_file) } {
-        Ok(m) => m,
-        Err(_) => {
-            drop(out_file);
-            let _ = std::fs::remove_file(destination);
-            return None;
-        }
-    };
+        let sink = match super::platform::ParallelFileSink::open(destination, expected_total as u64)
+        {
+            Ok(s) => s,
+            Err(_) => return None,
+        };
 
-    let non_final_blocks = &frame.blocks[..non_final_count];
-    let res: std::result::Result<(), Lz4MmapBlockError> = out_mmap[..non_final_bytes]
-        .par_chunks_mut(frame.max_block_bytes)
-        .enumerate()
-        .try_for_each(|(idx, out_chunk)| {
-            let block = non_final_blocks[idx];
-            match decode_lz4_block_into(mmap, block, out_chunk) {
-                Ok(written) if written == frame.max_block_bytes => Ok(()),
-                Ok(_) => Err(Lz4MmapBlockError::ShortBlock),
-                Err(err) => Err(Lz4MmapBlockError::Corrupt(err)),
+        let non_final_blocks = &frame.blocks[..non_final_count];
+        let res: std::result::Result<(), Lz4MmapBlockError> = non_final_blocks
+            .par_iter()
+            .enumerate()
+            .try_for_each(|(idx, &block)| {
+                super::platform::configure_worker_thread();
+                thread_local! {
+                    static LZ4_SINK_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+                }
+                LZ4_SINK_BUF.with(|cell| {
+                    let mut out = cell.borrow_mut();
+                    if out.len() < frame.max_block_bytes {
+                        out.resize(frame.max_block_bytes, 0);
+                    }
+                    let written =
+                        decode_lz4_block_into(mmap, block, &mut out[..frame.max_block_bytes])
+                            .map_err(Lz4MmapBlockError::Corrupt)?;
+                    if written != frame.max_block_bytes {
+                        return Err(Lz4MmapBlockError::ShortBlock);
+                    }
+                    let offset = (idx * frame.max_block_bytes) as u64;
+                    sink.write_chunk(offset, &out[..written])
+                        .map_err(Lz4MmapBlockError::Corrupt)
+                })
+            });
+
+        match res {
+            Ok(()) => {}
+            Err(Lz4MmapBlockError::ShortBlock) => {
+                drop(sink);
+                let _ = std::fs::remove_file(destination);
+                return None;
             }
-        });
-
-    match res {
-        Ok(()) => {}
-        Err(Lz4MmapBlockError::ShortBlock) => {
-            drop(out_mmap);
-            drop(out_file);
-            let _ = std::fs::remove_file(destination);
-            return None;
+            Err(Lz4MmapBlockError::Corrupt(err)) => {
+                drop(sink);
+                let _ = std::fs::remove_file(destination);
+                return Some(Err(err));
+            }
         }
-        Err(Lz4MmapBlockError::Corrupt(err)) => {
-            drop(out_mmap);
-            drop(out_file);
+
+        if let Err(err) = sink.write_chunk(non_final_bytes as u64, &last_buf[..last_len]) {
+            drop(sink);
             let _ = std::fs::remove_file(destination);
             return Some(Err(err));
         }
-    }
 
-    out_mmap[non_final_bytes..expected_total].copy_from_slice(&last_buf[..last_len]);
-
-    if let Some(expected_crc) = frame.expected_content_crc {
-        let actual_crc = XxHash32::oneshot(0, &out_mmap[..expected_total]);
-        if actual_crc != expected_crc {
-            drop(out_mmap);
-            drop(out_file);
+        drop(sink);
+        if should_cancel() {
             let _ = std::fs::remove_file(destination);
             return Some(Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "LZ4 frame content checksum mismatch",
+                io::ErrorKind::Interrupted,
+                "Operation canceled",
             )));
         }
+        Some(Ok(expected_total as u64))
     }
 
-    drop(out_mmap);
-    drop(out_file);
-    if should_cancel() {
-        let _ = std::fs::remove_file(destination);
-        return Some(Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "Operation canceled",
-        )));
+    #[cfg(not(unix))]
+    {
+        let out_file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(destination)
+        {
+            Ok(f) => f,
+            Err(_) => return None,
+        };
+        if super::platform::preallocate_and_set_len(&out_file, expected_total as u64).is_err() {
+            drop(out_file);
+            let _ = std::fs::remove_file(destination);
+            return None;
+        }
+        let mut out_mmap = match unsafe { MmapMut::map_mut(&out_file) } {
+            Ok(m) => m,
+            Err(_) => {
+                drop(out_file);
+                let _ = std::fs::remove_file(destination);
+                return None;
+            }
+        };
+
+        let non_final_blocks = &frame.blocks[..non_final_count];
+        let res: std::result::Result<(), Lz4MmapBlockError> = out_mmap[..non_final_bytes]
+            .par_chunks_mut(frame.max_block_bytes)
+            .enumerate()
+            .try_for_each(|(idx, out_chunk)| {
+                let block = non_final_blocks[idx];
+                match decode_lz4_block_into(mmap, block, out_chunk) {
+                    Ok(written) if written == frame.max_block_bytes => Ok(()),
+                    Ok(_) => Err(Lz4MmapBlockError::ShortBlock),
+                    Err(err) => Err(Lz4MmapBlockError::Corrupt(err)),
+                }
+            });
+
+        match res {
+            Ok(()) => {}
+            Err(Lz4MmapBlockError::ShortBlock) => {
+                drop(out_mmap);
+                drop(out_file);
+                let _ = std::fs::remove_file(destination);
+                return None;
+            }
+            Err(Lz4MmapBlockError::Corrupt(err)) => {
+                drop(out_mmap);
+                drop(out_file);
+                let _ = std::fs::remove_file(destination);
+                return Some(Err(err));
+            }
+        }
+
+        out_mmap[non_final_bytes..expected_total].copy_from_slice(&last_buf[..last_len]);
+
+        if let Some(expected_crc) = frame.expected_content_crc {
+            let actual_crc = XxHash32::oneshot(0, &out_mmap[..expected_total]);
+            if actual_crc != expected_crc {
+                drop(out_mmap);
+                drop(out_file);
+                let _ = std::fs::remove_file(destination);
+                return Some(Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "LZ4 frame content checksum mismatch",
+                )));
+            }
+        }
+
+        drop(out_mmap);
+        drop(out_file);
+        if should_cancel() {
+            let _ = std::fs::remove_file(destination);
+            return Some(Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Operation canceled",
+            )));
+        }
+        Some(Ok(expected_total as u64))
     }
-    Some(Ok(expected_total as u64))
 }
 
 pub(crate) fn try_test_lz4_mmap_parallel(mmap: &[u8]) -> Option<io::Result<u64>> {
@@ -4091,99 +4380,191 @@ pub(crate) fn try_extract_gzip_mmap_parallel(
         )));
     }
 
-    let out_file = match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(destination)
+    #[cfg(unix)]
     {
-        Ok(f) => f,
-        Err(_) => return None,
-    };
-    if out_file.set_len(expected_total as u64).is_err() {
-        drop(out_file);
-        let _ = std::fs::remove_file(destination);
-        return None;
-    }
-    let mut out_mmap = match unsafe { MmapMut::map_mut(&out_file) } {
-        Ok(m) => m,
-        Err(_) => {
-            drop(out_file);
-            let _ = std::fs::remove_file(destination);
-            return None;
-        }
-    };
+        let sink = match super::platform::ParallelFileSink::open(destination, expected_total as u64)
+        {
+            Ok(s) => s,
+            Err(_) => return None,
+        };
 
-    let non_final_chunks = &parsed.chunks[..non_final_count];
-    let crcs_res: std::result::Result<Vec<Crc32Hasher>, GzipMmapDecodeError> = out_mmap
-        [..non_final_bytes]
-        .par_chunks_mut(GZIP_CHUNK_BYTES)
-        .enumerate()
-        .map(|(idx, out_chunk)| {
-            thread_local! {
-                static GZ_DECOMP: RefCell<Option<Decompress>> = const { RefCell::new(None) };
-            }
-            GZ_DECOMP.with(|cell| {
-                let mut slot = cell.borrow_mut();
-                let dec = slot.get_or_insert_with(|| Decompress::new(false));
-                let span = non_final_chunks[idx];
-                let src = &mmap[span.offset..span.offset + span.comp_len];
-                let (written, crc) = decompress_gzip_chunk_into(src, out_chunk, false, dec)?;
-                if written != GZIP_CHUNK_BYTES {
-                    return Err(GzipMmapDecodeError::ShortChunk);
+        let non_final_chunks = &parsed.chunks[..non_final_count];
+        let crcs_res: std::result::Result<Vec<Crc32Hasher>, GzipMmapDecodeError> = non_final_chunks
+            .par_iter()
+            .enumerate()
+            .map(|(idx, &span)| {
+                super::platform::configure_worker_thread();
+                thread_local! {
+                    static GZ_SINK_CTX: RefCell<Option<(Decompress, Vec<u8>)>> =
+                        const { RefCell::new(None) };
                 }
-                Ok(crc)
+                GZ_SINK_CTX.with(|cell| {
+                    let mut slot = cell.borrow_mut();
+                    let (dec, buf) = slot.get_or_insert_with(|| {
+                        (Decompress::new(false), vec![0u8; GZIP_CHUNK_BYTES])
+                    });
+                    if buf.len() < GZIP_CHUNK_BYTES {
+                        buf.resize(GZIP_CHUNK_BYTES, 0);
+                    }
+                    let src = &mmap[span.offset..span.offset + span.comp_len];
+                    let (written, crc) =
+                        decompress_gzip_chunk_into(src, &mut buf[..GZIP_CHUNK_BYTES], false, dec)?;
+                    if written != GZIP_CHUNK_BYTES {
+                        return Err(GzipMmapDecodeError::ShortChunk);
+                    }
+                    let offset = (idx * GZIP_CHUNK_BYTES) as u64;
+                    sink.write_chunk(offset, &buf[..written])
+                        .map_err(GzipMmapDecodeError::Corrupt)?;
+                    Ok(crc)
+                })
             })
-        })
-        .collect();
+            .collect();
 
-    let crcs = match crcs_res {
-        Ok(c) => c,
-        Err(GzipMmapDecodeError::ShortChunk) => {
-            drop(out_mmap);
-            drop(out_file);
-            let _ = std::fs::remove_file(destination);
-            return None;
-        }
-        Err(GzipMmapDecodeError::Corrupt(err)) => {
-            drop(out_mmap);
-            drop(out_file);
+        let crcs = match crcs_res {
+            Ok(c) => c,
+            Err(GzipMmapDecodeError::ShortChunk) => {
+                drop(sink);
+                let _ = std::fs::remove_file(destination);
+                return None;
+            }
+            Err(GzipMmapDecodeError::Corrupt(err)) => {
+                drop(sink);
+                let _ = std::fs::remove_file(destination);
+                return Some(Err(err));
+            }
+        };
+
+        if let Err(err) = sink.write_chunk(non_final_bytes as u64, &last_buf) {
+            drop(sink);
             let _ = std::fs::remove_file(destination);
             return Some(Err(err));
         }
-    };
 
-    out_mmap[non_final_bytes..expected_total].copy_from_slice(&last_buf);
-    let mut combined_crc = Crc32Hasher::new();
-    for crc in crcs {
-        combined_crc.combine(&crc);
+        let mut combined_crc = Crc32Hasher::new();
+        for crc in crcs {
+            combined_crc.combine(&crc);
+        }
+        combined_crc.combine(&last_crc);
+        let computed_crc = combined_crc.finalize();
+        drop(sink);
+
+        if computed_crc != parsed.expected_crc {
+            let _ = std::fs::remove_file(destination);
+            return Some(Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "GZIP trailer mismatch (CRC {computed_crc:#010x} != {:#010x})",
+                    parsed.expected_crc
+                ),
+            )));
+        }
+
+        if should_cancel() {
+            let _ = std::fs::remove_file(destination);
+            return Some(Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Operation canceled",
+            )));
+        }
+        Some(Ok(expected_total as u64))
     }
-    combined_crc.combine(&last_crc);
-    let computed_crc = combined_crc.finalize();
-    if computed_crc != parsed.expected_crc {
+
+    #[cfg(not(unix))]
+    {
+        let out_file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(destination)
+        {
+            Ok(f) => f,
+            Err(_) => return None,
+        };
+        if super::platform::preallocate_and_set_len(&out_file, expected_total as u64).is_err() {
+            drop(out_file);
+            let _ = std::fs::remove_file(destination);
+            return None;
+        }
+        let mut out_mmap = match unsafe { MmapMut::map_mut(&out_file) } {
+            Ok(m) => m,
+            Err(_) => {
+                drop(out_file);
+                let _ = std::fs::remove_file(destination);
+                return None;
+            }
+        };
+
+        let non_final_chunks = &parsed.chunks[..non_final_count];
+        let crcs_res: std::result::Result<Vec<Crc32Hasher>, GzipMmapDecodeError> = out_mmap
+            [..non_final_bytes]
+            .par_chunks_mut(GZIP_CHUNK_BYTES)
+            .enumerate()
+            .map(|(idx, out_chunk)| {
+                thread_local! {
+                    static GZ_DECOMP: RefCell<Option<Decompress>> = const { RefCell::new(None) };
+                }
+                GZ_DECOMP.with(|cell| {
+                    let mut slot = cell.borrow_mut();
+                    let dec = slot.get_or_insert_with(|| Decompress::new(false));
+                    let span = non_final_chunks[idx];
+                    let src = &mmap[span.offset..span.offset + span.comp_len];
+                    let (written, crc) = decompress_gzip_chunk_into(src, out_chunk, false, dec)?;
+                    if written != GZIP_CHUNK_BYTES {
+                        return Err(GzipMmapDecodeError::ShortChunk);
+                    }
+                    Ok(crc)
+                })
+            })
+            .collect();
+
+        let crcs = match crcs_res {
+            Ok(c) => c,
+            Err(GzipMmapDecodeError::ShortChunk) => {
+                drop(out_mmap);
+                drop(out_file);
+                let _ = std::fs::remove_file(destination);
+                return None;
+            }
+            Err(GzipMmapDecodeError::Corrupt(err)) => {
+                drop(out_mmap);
+                drop(out_file);
+                let _ = std::fs::remove_file(destination);
+                return Some(Err(err));
+            }
+        };
+
+        out_mmap[non_final_bytes..expected_total].copy_from_slice(&last_buf);
+        let mut combined_crc = Crc32Hasher::new();
+        for crc in crcs {
+            combined_crc.combine(&crc);
+        }
+        combined_crc.combine(&last_crc);
+        let computed_crc = combined_crc.finalize();
+        if computed_crc != parsed.expected_crc {
+            drop(out_mmap);
+            drop(out_file);
+            let _ = std::fs::remove_file(destination);
+            return Some(Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "GZIP trailer mismatch (CRC {computed_crc:#010x} != {:#010x})",
+                    parsed.expected_crc
+                ),
+            )));
+        }
+
         drop(out_mmap);
         drop(out_file);
-        let _ = std::fs::remove_file(destination);
-        return Some(Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "GZIP trailer mismatch (CRC {computed_crc:#010x} != {:#010x})",
-                parsed.expected_crc
-            ),
-        )));
+        if should_cancel() {
+            let _ = std::fs::remove_file(destination);
+            return Some(Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Operation canceled",
+            )));
+        }
+        Some(Ok(expected_total as u64))
     }
-
-    drop(out_mmap);
-    drop(out_file);
-    if should_cancel() {
-        let _ = std::fs::remove_file(destination);
-        return Some(Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "Operation canceled",
-        )));
-    }
-    Some(Ok(expected_total as u64))
 }
 
 pub(crate) fn try_test_gzip_mmap_parallel(mmap: &[u8]) -> Option<io::Result<u64>> {

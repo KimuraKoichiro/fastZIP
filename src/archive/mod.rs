@@ -1,7 +1,9 @@
+pub(crate) mod codecs;
 pub mod diff;
 mod iso;
 pub(crate) mod native;
 mod parallel_stream;
+pub(crate) mod platform;
 pub mod preview;
 mod rar;
 pub mod service;
@@ -14,7 +16,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+#[cfg(not(unix))]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -86,7 +90,9 @@ pub(crate) fn try_mmap_file(file: &File) -> Option<memmap2::Mmap> {
         return None;
     }
     // SAFETY: Caller holds the opened read-only handle and restricts slices to this scope.
-    unsafe { memmap2::Mmap::map(file).ok() }
+    let mmap = unsafe { memmap2::Mmap::map(file).ok()? };
+    platform::advise_mmap_sequential(&mmap);
+    Some(mmap)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1122,10 +1128,7 @@ where
         fresh_dirs.insert(options.output_dir.clone());
     }
 
-    let cpu_count = thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-    let io_threads = (cpu_count / 4).clamp(4, 8);
+    let io_threads = platform::HardwareTopology::current().small_file_io_threads();
     let max_queued = (io_threads.saturating_mul(32)).clamp(128, 512);
     let closer = Arc::new(native::DeferredFileCloser::new(io_threads));
 
@@ -1159,6 +1162,8 @@ where
             let err_slot = Arc::clone(&first_error);
             let closer = Arc::clone(&closer);
             handles.push(scope.spawn(move || {
+                platform::configure_worker_thread();
+                let mut dir_cache = platform::DirFdCache::new();
                 loop {
                     let mut job = {
                         let (lock, work_cvar, space_cvar) = &*q;
@@ -1190,8 +1195,8 @@ where
 
                     if !cancel.load(Ordering::Relaxed) {
                         let write_res = (|| -> io::Result<File> {
-                            let mut out = File::create(&job.destination)?;
-                            native::preallocate_file(&out, job.data.len() as u64);
+                            let mut out =
+                                dir_cache.create_file(&job.destination, job.data.len() as u64)?;
                             out.write_all(&job.data)?;
                             Ok(out)
                         })();
@@ -1758,6 +1763,7 @@ where
         let file = buf_reader.into_inner();
         if let Some(mmap) = try_mmap_file(&file) {
             return extract_zip_parallel_mmap(
+                Some(&file),
                 &mmap[..],
                 path,
                 options,
@@ -1844,6 +1850,7 @@ where
 }
 
 fn extract_zip_parallel_mmap<F>(
+    src_file: Option<&File>,
     mmap: &[u8],
     path: &Path,
     options: &ExtractOptions,
@@ -1976,6 +1983,9 @@ where
         }
     }
 
+    // Sort deduplicated entries by physical archive offset so mmap page-in stays sequential.
+    prepared_files.sort_unstable_by_key(|entry| entry.data_start);
+
     const ZIP_WRITE_POOL_MIN_FILES: usize = 128;
     const ZIP_WRITE_POOL_INLINE_MAX_BYTES: usize = 2 * 1024 * 1024;
     const ZIP_WRITE_POOL_RECYCLE_CAP: usize = 32;
@@ -2040,10 +2050,7 @@ where
     if use_parallel {
         let finished_flag = AtomicBool::new(false);
         let use_write_pool = prepared_files.len() >= ZIP_WRITE_POOL_MIN_FILES;
-        let cpu_count = thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4);
-        let io_threads = (cpu_count / 4).clamp(4, 8);
+        let io_threads = platform::HardwareTopology::current().small_file_io_threads();
         let closer = use_write_pool.then(|| Arc::new(native::DeferredFileCloser::new(io_threads)));
         let write_queue = Arc::new((
             Mutex::new(ZipWriteQueue {
@@ -2076,6 +2083,8 @@ where
                     let err_slot = Arc::clone(&io_error);
                     let closer = Arc::clone(closer);
                     io_handles.push(scope.spawn(move || {
+                        platform::configure_worker_thread();
+                        let mut dir_cache = platform::DirFdCache::new();
                         loop {
                             let mut job = {
                                 let (lock, cvar) = &*q;
@@ -2099,8 +2108,8 @@ where
 
                             if !cancel_ref.load(Ordering::Relaxed) {
                                 let res = (|| -> io::Result<File> {
-                                    let mut out = File::create(&job.destination)?;
-                                    native::preallocate_file(&out, job.data.len() as u64);
+                                    let mut out = dir_cache
+                                        .create_file(&job.destination, job.data.len() as u64)?;
                                     out.write_all(&job.data)?;
                                     Ok(out)
                                 })();
@@ -2149,6 +2158,7 @@ where
                             bail!("Operation canceled");
                         }
                         extract_single_mmap_zip_entry(
+                            src_file,
                             mmap,
                             path,
                             entry,
@@ -2223,6 +2233,7 @@ where
                 bail!("Operation canceled");
             }
             extract_single_mmap_zip_entry(
+                src_file,
                 mmap,
                 path,
                 entry,
@@ -2240,6 +2251,7 @@ where
 }
 
 fn extract_single_mmap_zip_entry<'a, F, C>(
+    src_file: Option<&File>,
     mmap: &'a [u8],
     archive_path: &Path,
     entry: &PreparedZipExtractEntry,
@@ -2280,6 +2292,60 @@ where
             let chunk_uncomp = chunk_index.chunk_uncompressed_bytes as usize;
             let last_idx = spans.len() - 1;
             if !entry.atomic_replace && !options.scan_files {
+                #[cfg(unix)]
+                if let Ok(sink) =
+                    platform::ParallelFileSink::open(&entry.destination, entry.uncompressed_size)
+                {
+                    let chunk_res: Result<u32> = (0..spans.len())
+                        .into_par_iter()
+                        .map(|idx| {
+                            platform::configure_worker_thread();
+                            let out_len = if idx == last_idx {
+                                target_len - last_idx * chunk_uncomp
+                            } else {
+                                chunk_uncomp
+                            };
+                            let (cs, ce) = spans[idx];
+                            thread_local! {
+                                static ZIP_CHUNK_OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+                            }
+                            ZIP_CHUNK_OUT.with(|cell| {
+                                let mut buf = cell.borrow_mut();
+                                if buf.len() < out_len {
+                                    buf.resize(out_len, 0);
+                                }
+                                let out_chunk = &mut buf[..out_len];
+                                decompress_zip_chunk_raw(&slice[cs..ce], out_chunk, idx == last_idx)?;
+                                sink.write_chunk((idx * chunk_uncomp) as u64, out_chunk)
+                                    .map_err(|e| anyhow!("Failed writing ZIP chunk to disk: {e}"))?;
+                                let mut crc = Crc32Hasher::new();
+                                crc.update(out_chunk);
+                                Ok(crc)
+                            })
+                        })
+                        .collect::<Result<Vec<Crc32Hasher>>>()
+                        .map(|crcs| {
+                            let mut acc = Crc32Hasher::new();
+                            for crc in crcs {
+                                acc.combine(&crc);
+                            }
+                            acc.finalize()
+                        });
+                    drop(sink);
+                    if let Ok(computed_crc) = chunk_res
+                        && computed_crc == entry.crc32
+                    {
+                        if should_cancel() {
+                            let _ = fs::remove_file(&entry.destination);
+                            bail!("Operation canceled");
+                        }
+                        progress(entry.uncompressed_size);
+                        return Ok(());
+                    }
+                    let _ = fs::remove_file(&entry.destination);
+                }
+
+                #[cfg(not(unix))]
                 if let Ok(out_file) = OpenOptions::new()
                     .read(true)
                     .write(true)
@@ -2287,7 +2353,8 @@ where
                     .truncate(true)
                     .open(&entry.destination)
                 {
-                    if out_file.set_len(entry.uncompressed_size).is_ok() {
+                    if platform::preallocate_and_set_len(&out_file, entry.uncompressed_size).is_ok()
+                    {
                         // Safety: newly created exclusive file pre-sized to `entry.uncompressed_size`
                         // and decoded into disjoint mutable chunk slices; both `mmap_mut` and
                         // `out_file` are dropped before cleanup or return.
@@ -2409,6 +2476,32 @@ where
                 .and_then(|n| n.to_str())
                 .unwrap_or("unknown");
             amsi_scan_data(file_name, slice, options)?;
+            if !entry.atomic_replace
+                && !options.scan_files
+                && entry.uncompressed_size >= 1024 * 1024
+                && let Some(src) = src_file
+                && let Ok(out_file) =
+                    platform::create_output_file(&entry.destination, entry.uncompressed_size)
+            {
+                if matches!(
+                    platform::copy_file_range_exact(
+                        src,
+                        entry.data_start,
+                        &out_file,
+                        0,
+                        entry.uncompressed_size,
+                    ),
+                    Ok(true)
+                ) {
+                    drop(out_file);
+                    if entry.uncompressed_size > 0 {
+                        progress(entry.uncompressed_size);
+                    }
+                    return Ok(());
+                }
+                drop(out_file);
+                let _ = fs::remove_file(&entry.destination);
+            }
             if !entry.atomic_replace && try_enqueue_write(&entry.destination, slice)? {
                 return Ok(());
             }
@@ -2497,7 +2590,7 @@ where
     Ok(())
 }
 
-fn write_extracted_bytes_to_path<F, C>(
+pub(crate) fn write_extracted_bytes_to_path<F, C>(
     destination: &Path,
     data: &[u8],
     atomic_replace: bool,

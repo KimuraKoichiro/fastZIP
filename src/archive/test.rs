@@ -11,6 +11,9 @@ use sevenz_turbo::{ArchiveReader as SevenZReader, Password as SevenZPassword};
 use tar::Archive as TarArchive;
 use zip::{CompressionMethod, ZipArchive};
 
+use super::codecs::bz2_parallel::try_test_bz2_mmap_parallel;
+use super::codecs::tar_mmap::try_test_tar_mmap;
+use super::codecs::xz_parallel::try_test_xz_mmap_parallel;
 use super::native::{
     ARCHIVE_IO_BUF_BYTES, ArchiveInputReader, open_archive_input_reader,
     open_parallel_gzip_reader_for_path, open_parallel_xz_reader_for_path,
@@ -48,9 +51,14 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
         ArchiveFormat::Rar => test_rar(path, &format, started),
         ArchiveFormat::SevenZip => test_7z(path, password, &format, started),
         ArchiveFormat::Zip => test_zip(path, password, &format, started),
-        ArchiveFormat::Tar => test_tar(path, &format, started, || {
-            open_archive_input_reader(path).map(|(r, _)| r)
-        }),
+        ArchiveFormat::Tar => {
+            if let Some(report) = try_test_tar_mmap(path, &format, started)? {
+                return Ok(report);
+            }
+            test_tar(path, &format, started, || {
+                open_archive_input_reader(path).map(|(r, _)| r)
+            })
+        }
         ArchiveFormat::TarGz => {
             let reader = open_parallel_gzip_reader_for_path(path)?.0;
             test_tar(path, &format, started, || Ok(reader))
@@ -84,14 +92,28 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
                 open_parallel_gzip_reader_for_path(path).map(|(r, _)| r)
             })
         }
-        ArchiveFormat::Bz2 => test_stream(path, &format, started, || {
-            Ok(open_parallel_bzip2_reader(
-                open_archive_input_reader(path)?.0,
-            ))
-        }),
-        ArchiveFormat::Xz => test_stream(path, &format, started, || {
-            open_parallel_xz_reader_for_path(path).map(|(r, _)| r)
-        }),
+        ArchiveFormat::Bz2 => {
+            if let Some(report) = try_test_stream_mmap(path, &format, started, |mmap| {
+                try_test_bz2_mmap_parallel(mmap)
+            })? {
+                return Ok(report);
+            }
+            test_stream(path, &format, started, || {
+                Ok(open_parallel_bzip2_reader(
+                    open_archive_input_reader(path)?.0,
+                ))
+            })
+        }
+        ArchiveFormat::Xz => {
+            if let Some(report) = try_test_stream_mmap(path, &format, started, |mmap| {
+                try_test_xz_mmap_parallel(mmap)
+            })? {
+                return Ok(report);
+            }
+            test_stream(path, &format, started, || {
+                open_parallel_xz_reader_for_path(path).map(|(r, _)| r)
+            })
+        }
         ArchiveFormat::Zst => {
             if let Some(report) = try_test_stream_mmap(path, &format, started, |mmap| {
                 try_test_zstd_mmap_parallel(mmap)
@@ -610,7 +632,7 @@ fn read_all(reader: &mut (impl Read + ?Sized), buffer: &mut [u8]) -> Result<u64>
 }
 
 impl TestReport {
-    fn new_empty(path: &Path, format: ArchiveFormat, started: Instant) -> Self {
+    pub(crate) fn new_empty(path: &Path, format: ArchiveFormat, started: Instant) -> Self {
         Self {
             archive_path: path.to_path_buf(),
             format,

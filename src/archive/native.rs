@@ -7,11 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::MultiGzDecoder;
-#[cfg(windows)]
-use std::sync::{Mutex, mpsc};
-#[cfg(windows)]
-use std::thread;
 use zstd::stream::Decoder as ZstdDecoder;
+
+pub(crate) use super::platform::DeferredFileCloser;
 
 use super::parallel_stream::{
     ParallelGzipReader, ParallelLz4Reader, ParallelZstdReader, open_parallel_bzip2_reader,
@@ -174,13 +172,24 @@ impl NativeBackend {
         match format {
             ArchiveFormat::SevenZip => extract_7z(path, options, plan, progress, should_cancel),
             ArchiveFormat::Zip => extract_zip(path, options, plan, progress, should_cancel),
-            ArchiveFormat::Tar => extract_tar(
-                open_archive_input_reader(path)?.0,
-                options,
-                plan,
-                progress,
-                should_cancel,
-            ),
+            ArchiveFormat::Tar => {
+                if let Some(report) = super::codecs::tar_mmap::try_extract_tar_mmap_parallel(
+                    path,
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                )? {
+                    return Ok(report);
+                }
+                extract_tar(
+                    open_archive_input_reader(path)?.0,
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                )
+            }
             ArchiveFormat::TarGz => extract_tar(
                 open_parallel_gzip_reader_for_path(path)?.0,
                 options,
@@ -226,6 +235,21 @@ impl NativeBackend {
                 )
             }
             ArchiveFormat::Bz2 => {
+                if let Some(report) = try_extract_single_file_mmap(
+                    path,
+                    ".bz2",
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                    |mmap, dest, cancel| {
+                        super::codecs::bz2_parallel::try_extract_bz2_mmap_parallel(
+                            mmap, dest, cancel,
+                        )
+                    },
+                )? {
+                    return Ok(report);
+                }
                 let (reader, logical_path) = open_archive_input_reader(path)?;
                 extract_single_file(
                     open_parallel_bzip2_reader(reader),
@@ -238,6 +262,19 @@ impl NativeBackend {
                 )
             }
             ArchiveFormat::Xz => {
+                if let Some(report) = try_extract_single_file_mmap(
+                    path,
+                    ".xz",
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                    |mmap, dest, cancel| {
+                        super::codecs::xz_parallel::try_extract_xz_mmap_parallel(mmap, dest, cancel)
+                    },
+                )? {
+                    return Ok(report);
+                }
                 let (reader, logical_path) = open_parallel_xz_reader_for_path(path)?;
                 extract_single_file(
                     reader,
@@ -388,85 +425,11 @@ impl NativeBackend {
 }
 
 pub(crate) fn open_file_sequential(path: &Path) -> io::Result<File> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN)
-            .open(path)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        let file = File::open(path)?;
-        // Best-effort hint for kernel sequential read-ahead (works on glibc & musl).
-        unsafe {
-            let _ = libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_SEQUENTIAL);
-        }
-        Ok(file)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::fd::AsRawFd;
-        let file = File::open(path)?;
-        // Best-effort hint for APFS/HFS+ aggressive read-ahead.
-        unsafe {
-            let _ = libc::fcntl(file.as_raw_fd(), libc::F_RDAHEAD, 1 as libc::c_int);
-        }
-        Ok(file)
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        File::open(path)
-    }
+    super::platform::open_file_sequential(path)
 }
 
 pub(crate) fn preallocate_file(file: &File, expected_size: u64) {
-    #[cfg(windows)]
-    {
-        if expected_size >= 64 * 1024 {
-            let _ = file.set_len(expected_size);
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::fd::AsRawFd;
-        if expected_size >= 1024 * 1024
-            && let Ok(len) = libc::off_t::try_from(expected_size)
-        {
-            // FALLOC_FL_KEEP_SIZE reserves physical extents without altering logical EOF.
-            unsafe {
-                let _ = libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, len);
-            }
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::fd::AsRawFd;
-        if expected_size >= 1024 * 1024
-            && let Ok(len) = libc::off_t::try_from(expected_size)
-        {
-            let mut store = libc::fstore_t {
-                fst_flags: libc::F_ALLOCATECONTIG | libc::F_ALLOCATEALL,
-                fst_posmode: libc::F_PEOFPOSMODE,
-                fst_offset: 0,
-                fst_length: len,
-                fst_bytesalloc: 0,
-            };
-            unsafe {
-                if libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &mut store) == -1 {
-                    store.fst_flags = libc::F_ALLOCATEALL;
-                    let _ = libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &mut store);
-                }
-            }
-        }
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (file, expected_size);
-    }
+    super::platform::preallocate_file(file, expected_size);
 }
 
 pub(crate) fn open_archive(path: &Path) -> Result<File> {
@@ -478,81 +441,6 @@ pub(crate) fn open_archive_buffered(path: &Path) -> Result<BufReader<File>> {
         ARCHIVE_IO_BUF_BYTES,
         open_archive(path)?,
     ))
-}
-
-/// Asynchronous file handle closer for Windows extraction write pools.
-///
-/// Closing a freshly written file on Windows synchronously invokes NTFS and
-/// Defender minifilter post-close hooks; offloading `Drop` to a bounded pool of
-/// dedicated closer threads keeps writer threads feeding new files and drains all
-/// pending closes deterministically on `Drop`.
-#[cfg(windows)]
-pub(crate) struct DeferredFileCloser {
-    tx: Option<mpsc::SyncSender<File>>,
-    handles: Vec<thread::JoinHandle<()>>,
-}
-
-#[cfg(windows)]
-impl DeferredFileCloser {
-    pub(crate) fn new(threads: usize) -> Self {
-        let worker_count = threads.clamp(1, 8);
-        let (tx, rx) = mpsc::sync_channel::<File>(256);
-        let rx = Arc::new(Mutex::new(rx));
-        let mut handles = Vec::with_capacity(worker_count);
-        for _ in 0..worker_count {
-            let rx = Arc::clone(&rx);
-            handles.push(thread::spawn(move || {
-                loop {
-                    let file = {
-                        let Ok(guard) = rx.lock() else {
-                            break;
-                        };
-                        match guard.recv() {
-                            Ok(file) => file,
-                            Err(_) => break,
-                        }
-                    };
-                    drop(file);
-                }
-            }));
-        }
-        Self {
-            tx: Some(tx),
-            handles,
-        }
-    }
-
-    pub(crate) fn close(&self, file: File) {
-        if let Some(tx) = self.tx.as_ref()
-            && let Err(mpsc::SendError(file)) = tx.send(file)
-        {
-            drop(file);
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for DeferredFileCloser {
-    fn drop(&mut self) {
-        self.tx.take();
-        for handle in self.handles.drain(..) {
-            let _ = handle.join();
-        }
-    }
-}
-
-#[cfg(not(windows))]
-pub(crate) struct DeferredFileCloser;
-
-#[cfg(not(windows))]
-impl DeferredFileCloser {
-    pub(crate) fn new(_threads: usize) -> Self {
-        Self
-    }
-
-    pub(crate) fn close(&self, file: File) {
-        drop(file);
-    }
 }
 
 fn try_extract_single_file_mmap<F, C, E>(
