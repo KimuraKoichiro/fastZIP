@@ -10,11 +10,18 @@ export default function Toast() {
     <div className="fixed bottom-9 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
       <AnimatePresence>
         {toasts.map((toast) => {
+          const borderStripe =
+            toast.kind === "success"
+              ? "border-l-[3px] border-l-[#00A28E]"
+              : toast.kind === "error"
+                ? "border-l-[3px] border-l-[#F54A45]"
+                : "border-l-[3px] border-l-accent";
+
           const icon =
             toast.kind === "success" ? (
-              <CheckCircle size={15} weight="fill" className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <CheckCircle size={15} weight="fill" className="text-lark-teal-deep shrink-0" />
             ) : toast.kind === "error" ? (
-              <WarningCircle size={15} weight="fill" className="text-red-500 shrink-0" />
+              <WarningCircle size={15} weight="fill" className="text-[#F54A45] shrink-0" />
             ) : (
               <Info size={15} weight="fill" className="text-accent shrink-0" />
             );
@@ -26,7 +33,7 @@ export default function Toast() {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 6, scale: 0.97 }}
               transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-              className="pointer-events-auto modal-surface backdrop-blur-xl rounded-xl px-3.5 py-2.5 flex items-center gap-2.5 text-[12.5px] text-ink-primary"
+              className={`pointer-events-auto modal-surface rounded-[8px] px-3.5 py-2.5 flex items-center gap-2.5 text-[12.5px] text-ink-primary ${borderStripe}`}
             >
               {icon}
               <span className="flex-1 leading-snug break-words">{toast.message}</span>

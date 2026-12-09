@@ -25,37 +25,43 @@ export default function UpdateDialog() {
   if (!update || dismissed) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/40 dark:bg-black/60 backdrop-blur-[6px] flex items-center justify-center z-50 p-4">
-      <div className="modal-surface p-5 max-w-md w-full space-y-4">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h3 className="text-[15px] font-semibold tracking-[-0.015em] text-ink-primary">
+    <div className="fixed inset-0 bg-black/35 dark:bg-black/55 backdrop-blur-[2px] flex items-center justify-center z-50 p-4">
+      <div className="modal-surface max-w-md w-full flex flex-col">
+        <div className="px-5 py-3 lark-card-header flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <h3 className="text-[14.5px] font-semibold tracking-[-0.015em] text-lark-indigo">
               {t("Update Available")}
             </h3>
-            <p className="text-[12.5px] text-ink-secondary mt-0.5 tabular-nums">
-              FastZIP v{update.version}
-            </p>
+            <span className="lark-tag lark-tag-blue font-mono tabular-nums">
+              v{update.version}
+            </span>
           </div>
           <button
             type="button"
             onClick={() => setDismissed(true)}
-            className="text-ink-muted hover:text-ink-primary p-1 rounded-lg hover:bg-hover transition-colors duration-100"
+            className="text-ink-secondary hover:text-ink-primary p-1 rounded-[6px] hover:bg-base/60 transition-colors duration-100"
           >
             <X size={15} weight="bold" />
           </button>
         </div>
 
-        {update.body && (
-          <pre className="text-[11.5px] font-mono text-ink-secondary bg-subtle border border-line-subtle rounded-xl p-3.5 whitespace-pre-wrap max-h-40 overflow-auto">
-            {update.body}
-          </pre>
-        )}
+        <div className="p-5">
+          {update.body ? (
+            <pre className="text-[11.5px] font-mono text-ink-secondary bg-subtle border border-line-subtle rounded-[8px] p-3.5 whitespace-pre-wrap max-h-44 overflow-auto">
+              {update.body}
+            </pre>
+          ) : (
+            <p className="text-[12.5px] text-ink-secondary tabular-nums">
+              FastZIP v{update.version}
+            </p>
+          )}
+        </div>
 
-        <div className="flex gap-2 justify-end pt-1">
+        <div className="px-5 py-3 bg-subtle border-t border-line-subtle flex gap-2 justify-end">
           <button
             type="button"
             onClick={() => setDismissed(true)}
-            className="btn-secondary px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium"
+            className="btn-secondary px-3.5 py-1.5 rounded-[6px] text-[12.5px] font-medium"
           >
             {t("Later")}
           </button>
@@ -65,7 +71,7 @@ export default function UpdateDialog() {
               open(update.download_url).catch(() => {});
               setDismissed(true);
             }}
-            className="btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium rounded-lg"
+            className="btn-primary inline-flex items-center gap-1.5 px-4 py-1.5 text-[12.5px] font-medium rounded-[6px]"
           >
             <span>{t("Download")}</span>
             <ArrowSquareOut size={13} weight="bold" />

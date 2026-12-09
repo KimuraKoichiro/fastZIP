@@ -188,19 +188,19 @@ export default function CommandPalette() {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/40 dark:bg-black/60 backdrop-blur-[6px] flex items-start justify-center pt-[14vh] px-4"
+      className="fixed inset-0 z-50 bg-black/35 dark:bg-black/55 backdrop-blur-[2px] flex items-start justify-center pt-[14vh] px-4"
       onClick={() => setOpen(false)}
     >
       <motion.div
         initial={{ opacity: 0, scale: 0.98, y: -6 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
-        className="modal-surface w-full max-w-md overflow-hidden"
+        className="modal-surface w-full max-w-md"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
-        <div className="flex items-center gap-2.5 px-4 h-11 border-b border-line-subtle bg-subtle/45">
-          <MagnifyingGlass size={15} className="text-ink-muted shrink-0" />
+        <div className="flex items-center gap-2.5 px-4 h-11 border-b border-line-subtle bg-subtle">
+          <MagnifyingGlass size={15} className="text-accent shrink-0" />
           <input
             ref={inputRef}
             type="text"
@@ -209,12 +209,10 @@ export default function CommandPalette() {
             placeholder={t("Search commands or recent archives...")}
             className="flex-1 bg-transparent text-[13px] text-ink-primary placeholder:text-ink-muted focus:outline-none"
           />
-          <span className="px-1.5 py-0.5 rounded bg-base border border-line-subtle text-[10.5px] font-mono text-ink-muted">
-            Esc
-          </span>
+          <span className="lark-tag lark-tag-neutral font-mono">Esc</span>
         </div>
 
-        <div className="max-h-72 overflow-y-auto py-1.5">
+        <div className="max-h-72 overflow-y-auto divide-y divide-line-soft">
           {filtered.length === 0 ? (
             <div className="px-4 py-7 text-center text-[12.5px] text-ink-muted">
               {t("No matching commands")}
@@ -229,8 +227,10 @@ export default function CommandPalette() {
                   type="button"
                   onMouseEnter={() => setSelectedIdx(idx)}
                   onClick={item.run}
-                  className={`w-[calc(100%-12px)] mx-1.5 rounded-lg flex items-center gap-2.5 px-3 py-2 text-left text-[13px] transition-colors duration-100 ${
-                    active ? "bg-accent-soft text-accent-fg font-medium" : "text-ink-primary hover:bg-hover"
+                  className={`w-full flex items-center gap-2.5 px-4 py-2.5 text-left text-[13px] transition-colors duration-100 ${
+                    active
+                      ? "bg-accent-soft text-accent-fg font-medium shadow-[inset_2px_0_0_var(--accent)]"
+                      : "text-ink-primary hover:bg-hover"
                   }`}
                 >
                   <Icon size={15} className="shrink-0" />

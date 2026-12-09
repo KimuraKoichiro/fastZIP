@@ -9,7 +9,7 @@ import {
   Sun,
   X,
 } from "@phosphor-icons/react";
-import { BrandMark } from "./BrandMark";
+import { BrandMark, LarkAuraBackdrop, LarkTricolorBar } from "./BrandMark";
 import { useSettingsStore } from "../state/settingsStore";
 import { useCompressStore } from "../state/compressStore";
 import { useUIStore } from "../state/uiStore";
@@ -149,7 +149,7 @@ export default function SettingsModal() {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/40 dark:bg-black/60 backdrop-blur-[6px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/35 dark:bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
       onClick={() => setOpen(false)}
     >
       <motion.div
@@ -157,18 +157,18 @@ export default function SettingsModal() {
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="modal-surface w-full max-w-[508px] max-h-[84vh] flex flex-col overflow-hidden"
+        className="modal-surface w-full max-w-[508px] max-h-[84vh] flex flex-col"
       >
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-line-subtle bg-subtle/60 flex items-center justify-between shrink-0">
-          <h2 className="text-[15px] font-semibold tracking-[-0.015em] text-ink-primary">
+        {/* Wathet Message Card Header */}
+        <div className="h-11 px-5 lark-card-header flex items-center justify-between shrink-0">
+          <h2 className="text-[14.5px] font-semibold tracking-[-0.015em] text-lark-indigo">
             {t("Settings")}
           </h2>
           <button
             type="button"
             onClick={() => setOpen(false)}
             aria-label={t("Close")}
-            className="p-1 rounded-lg text-ink-muted hover:text-ink-primary hover:bg-hover transition-colors duration-100"
+            className="p-1 rounded-[6px] text-ink-secondary hover:text-ink-primary hover:bg-base/60 transition-colors duration-100"
           >
             <X size={15} weight="bold" />
           </button>
@@ -178,13 +178,13 @@ export default function SettingsModal() {
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-5">
           {/* Appearance & Language */}
           <section className="space-y-2">
-            <h3 className="px-1 text-[11.5px] font-semibold text-ink-muted tracking-wide">
+            <h3 className="text-[11.5px] font-semibold text-ink-muted tracking-wide">
               {t("Appearance")}
             </h3>
 
-            <div className="inset-group divide-y divide-line-subtle">
-              <div className="p-2.5">
-                <div className="grid grid-cols-3 rounded-lg bg-hover p-0.5 gap-0.5">
+            <div className="border-y border-line-soft divide-y divide-line-soft">
+              <div className="py-2.5">
+                <div className="grid grid-cols-3 rounded-[8px] border border-line-subtle bg-subtle p-[3px] gap-0.5">
                   {themeOptions.map(({ key, labelKey, Icon }) => {
                     const active = theme === key;
                     return (
@@ -192,10 +192,10 @@ export default function SettingsModal() {
                         key={key}
                         type="button"
                         onClick={() => changeTheme(key)}
-                        className={`flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[7px] text-[12.5px] font-medium transition-colors duration-100 ${
+                        className={`flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-[5px] text-[12.5px] transition-colors duration-100 ${
                           active
-                            ? "bg-base text-ink-primary shadow-thumb border border-line-subtle/80"
-                            : "text-ink-secondary hover:text-ink-primary"
+                            ? "bg-base text-accent-fg font-semibold shadow-xs border border-line-subtle"
+                            : "text-ink-secondary font-medium hover:text-ink-primary"
                         }`}
                       >
                         <Icon size={14} weight={active ? "fill" : "regular"} />
@@ -206,12 +206,12 @@ export default function SettingsModal() {
                 </div>
               </div>
 
-              <div className="px-4 py-3 flex items-center justify-between gap-4">
+              <div className="py-3 flex items-center justify-between gap-4">
                 <span className="text-[13px] text-ink-primary">{t("Interface Language")}</span>
                 <select
                   value={language}
                   onChange={(e) => changeLanguage(e.target.value)}
-                  className="w-48 px-2.5 py-1.5 rounded-lg bg-base border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
+                  className="w-48 px-2.5 py-1.5 rounded-[6px] bg-base border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
                 >
                   {locales.map((loc) => (
                     <option key={loc.code} value={loc.code}>
@@ -225,12 +225,12 @@ export default function SettingsModal() {
 
           {/* Workflow & Performance */}
           <section className="space-y-2">
-            <h3 className="px-1 text-[11.5px] font-semibold text-ink-muted tracking-wide">
+            <h3 className="text-[11.5px] font-semibold text-ink-muted tracking-wide">
               {t("Workflow Defaults")}
             </h3>
 
-            <div className="inset-group divide-y divide-line-subtle">
-              <div className="px-4 py-3 flex items-center justify-between gap-4">
+            <div className="border-y border-line-soft divide-y divide-line-soft">
+              <div className="py-3 flex items-center justify-between gap-4">
                 <span className="text-[13px] text-ink-primary">
                   {t("Smart Extract (avoid duplicate nested folder)")}
                 </span>
@@ -241,7 +241,7 @@ export default function SettingsModal() {
                 />
               </div>
 
-              <div className="px-4 py-3 flex items-center justify-between gap-4">
+              <div className="py-3 flex items-center justify-between gap-4">
                 <span className="text-[13px] text-ink-primary">
                   {t("Open destination folder on completion")}
                 </span>
@@ -253,7 +253,7 @@ export default function SettingsModal() {
               </div>
 
               {systemInfo?.amsi_available && (
-                <div className="px-4 py-3 flex items-center justify-between gap-4">
+                <div className="py-3 flex items-center justify-between gap-4">
                   <span className="text-[13px] text-ink-primary">
                     {t("Scan extracted files with Windows Defender before writing to disk")}
                   </span>
@@ -265,12 +265,12 @@ export default function SettingsModal() {
                 </div>
               )}
 
-              <div className="px-4 py-3 flex items-center justify-between gap-4">
+              <div className="py-3 flex items-center justify-between gap-4">
                 <span className="text-[13px] text-ink-primary">{t("Default Overwrite Mode")}</span>
                 <select
                   value={preferences.default_overwrite}
                   onChange={(e) => updatePref("default_overwrite", e.target.value as OverwriteMode)}
-                  className="w-48 px-2.5 py-1.5 rounded-lg bg-base border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
+                  className="w-48 px-2.5 py-1.5 rounded-[6px] bg-base border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
                 >
                   <option value="overwrite">{t("Overwrite")}</option>
                   <option value="skip">{t("Skip")}</option>
@@ -278,12 +278,12 @@ export default function SettingsModal() {
                 </select>
               </div>
 
-              <div className="px-4 py-3 flex items-center justify-between gap-4">
+              <div className="py-3 flex items-center justify-between gap-4">
                 <span className="text-[13px] text-ink-primary">{t("Default Threads")}</span>
                 <select
                   value={preferences.default_threads}
                   onChange={(e) => updatePref("default_threads", Number(e.target.value))}
-                  className="w-48 px-2.5 py-1.5 rounded-lg bg-base border border-line-subtle text-[12.5px] text-ink-primary tabular-nums focus:outline-none focus:border-accent"
+                  className="w-48 px-2.5 py-1.5 rounded-[6px] bg-base border border-line-subtle text-[12.5px] text-ink-primary tabular-nums focus:outline-none focus:border-accent"
                 >
                   <option value={0}>
                     {t("Auto (All Cores)")} ({cpuCount}T)
@@ -302,14 +302,14 @@ export default function SettingsModal() {
 
           {/* System Integration */}
           <section className="space-y-2">
-            <h3 className="px-1 text-[11.5px] font-semibold text-ink-muted tracking-wide">
+            <h3 className="text-[11.5px] font-semibold text-ink-muted tracking-wide">
               {t("System Integration")}
             </h3>
 
-            <div className="inset-group divide-y divide-line-subtle">
+            <div className="border-y border-line-soft divide-y divide-line-soft">
               {systemInfo?.os === "windows" && (
                 <>
-                  <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <div className="py-3 flex items-center justify-between gap-4">
                     <div>
                       <div className="text-[13px] font-medium text-ink-primary">
                         {t("Windows Context Menu")}
@@ -326,7 +326,7 @@ export default function SettingsModal() {
                     />
                   </div>
 
-                  <div className="px-4 py-3 flex items-center justify-between gap-4">
+                  <div className="py-3 flex items-center justify-between gap-4">
                     <div>
                       <div className="text-[13px] text-ink-primary">{t("Start with Windows")}</div>
                       <div className="text-[11.5px] text-ink-muted mt-0.5">
@@ -342,7 +342,7 @@ export default function SettingsModal() {
                 </>
               )}
 
-              <div className="px-4 py-3 flex items-center justify-between gap-4">
+              <div className="py-3 flex items-center justify-between gap-4">
                 <div>
                   <div className="text-[13px] text-ink-primary">{t("Auto Update")}</div>
                   <div className="text-[11.5px] text-ink-muted mt-0.5">
@@ -356,12 +356,12 @@ export default function SettingsModal() {
                 />
               </div>
 
-              <div className="px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="py-2.5 flex items-center justify-between gap-3">
                 <button
                   type="button"
                   onClick={checkUpdatesNow}
                   disabled={checkingUpdate}
-                  className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium"
+                  className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] text-[12.5px] font-medium"
                 >
                   <ArrowsClockwise size={13} className={checkingUpdate ? "animate-spin" : ""} />
                   <span>{checkingUpdate ? t("Checking...") : t("Check Now")}</span>
@@ -373,27 +373,37 @@ export default function SettingsModal() {
             </div>
           </section>
 
-          {/* About */}
-          <section className="inset-group px-4 py-3 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <BrandMark size={24} />
-              <div className="min-w-0">
-                <div className="text-[13px] font-semibold text-ink-primary tabular-nums">
-                  FastZIP v{systemInfo?.version ?? "0.3.0"}
-                </div>
-                <div className="text-[11.5px] text-ink-muted truncate">
-                  {backends.map((b) => b.label).join(" · ") || "Native Rust Engine"}
-                </div>
+          {/* About: Full-Bleed Hard-Edged Cover Card (Feishu v3.1) */}
+          <section className="rounded-[10px] border border-line-subtle overflow-hidden bg-base">
+            <div className="relative h-11 lark-cover">
+              <LarkAuraBackdrop variant="cover" />
+              <div className="relative z-10 h-full px-4 flex items-center justify-end">
+                <LarkTricolorBar />
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => openExternal("https://github.com/cccccyccccc/fastZIP").catch(() => {})}
-              className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium text-ink-primary shrink-0"
-            >
-              <span>GitHub</span>
-              <ArrowSquareOut size={12} />
-            </button>
+            <div className="px-4 pb-3.5 flex items-end justify-between gap-3">
+              <div className="flex items-end gap-3 min-w-0">
+                <div className="-mt-5 relative z-10 w-10 h-10 rounded-[10px] bg-base ring-[3px] ring-base border border-line-subtle flex items-center justify-center shrink-0">
+                  <BrandMark size={26} />
+                </div>
+                <div className="min-w-0 pt-2">
+                  <div className="text-[13px] font-semibold text-ink-primary tabular-nums">
+                    FastZIP v{systemInfo?.version ?? "0.3.0"}
+                  </div>
+                  <div className="text-[11px] text-ink-muted truncate">
+                    {backends.map((b) => b.label).join(" · ") || "Native Rust Engine"}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openExternal("https://github.com/cccccyccccc/fastZIP").catch(() => {})}
+                className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1 rounded-[6px] text-[12px] font-medium text-ink-primary shrink-0"
+              >
+                <span>GitHub</span>
+                <ArrowSquareOut size={12} />
+              </button>
+            </div>
           </section>
         </div>
       </motion.div>

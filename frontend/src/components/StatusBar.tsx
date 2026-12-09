@@ -1,4 +1,5 @@
 import { Globe } from "@phosphor-icons/react";
+import { LarkTricolorBar } from "./BrandMark";
 import { useSettingsStore } from "../state/settingsStore";
 import { useExplorerStore } from "../state/explorerStore";
 import { useCompressStore } from "../state/compressStore";
@@ -31,31 +32,33 @@ export default function StatusBar() {
 
   return (
     <footer className="relative z-10 h-7 bg-transparent px-3.5 flex items-center justify-between text-[11.5px] text-ink-muted shrink-0">
-      <div className="flex items-center gap-2.5 min-w-0 tabular-nums">
+      <div className="flex items-center gap-2 min-w-0 tabular-nums">
+        <LarkTricolorBar className="mr-0.5" />
         <span
           className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-            hasRunning ? "bg-accent animate-pulse" : "bg-emerald-500/80"
+            hasRunning ? "bg-accent animate-pulse" : "bg-lark-teal-deep"
           }`}
         />
 
         {activePage === "explorer" && inspection && treeIndex ? (
           <>
-            <span className="px-1.5 py-px rounded bg-base/80 border border-line-subtle text-[10.5px] font-semibold text-ink-primary tracking-wide">
+            <span className="lark-tag lark-tag-blue uppercase tracking-wide">
               {formatLabel(inspection.format)}
             </span>
-            <span>
+            <span className="text-ink-secondary">
               {treeIndex.totalFiles} {t("Files")}
             </span>
             <span className="text-line-strong">·</span>
-            <span>
-              {formatBytes(treeIndex.totalUncompressed)}
-              {treeIndex.totalCompressed > 0 && treeIndex.totalUncompressed > 0
-                ? ` → ${formatBytes(treeIndex.totalCompressed)} (${formatRatio(
-                    treeIndex.totalCompressed,
-                    treeIndex.totalUncompressed,
-                  )})`
-                : ""}
-            </span>
+            <span>{formatBytes(treeIndex.totalUncompressed)}</span>
+            {treeIndex.totalCompressed > 0 && treeIndex.totalUncompressed > 0 && (
+              <>
+                <span className="text-ink-muted">→</span>
+                <span>{formatBytes(treeIndex.totalCompressed)}</span>
+                <span className="text-lark-teal-deep font-medium">
+                  ({formatRatio(treeIndex.totalCompressed, treeIndex.totalUncompressed)})
+                </span>
+              </>
+            )}
             {selectedPaths.size > 0 && (
               <>
                 <span className="text-line-strong">·</span>

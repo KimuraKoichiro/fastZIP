@@ -88,7 +88,7 @@ export default function ExtractModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/40 dark:bg-black/60 backdrop-blur-[6px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/35 dark:bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4"
       onClick={onClose}
     >
       <motion.form
@@ -97,151 +97,153 @@ export default function ExtractModal({
         transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
         onSubmit={handleSubmit}
         onClick={(e) => e.stopPropagation()}
-        className="modal-surface w-full max-w-md p-5 space-y-4"
+        className="modal-surface w-full max-w-md flex flex-col"
       >
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <h3 className="text-[15px] font-semibold tracking-[-0.015em] text-ink-primary">
+        <div className="h-11 px-5 lark-card-header flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <h3 className="text-[14.5px] font-semibold tracking-[-0.015em] text-lark-indigo truncate">
               {t("Extract Options")}
             </h3>
-            <p className="text-[12px] text-ink-muted mt-0.5 tabular-nums">
+            <span className="lark-tag lark-tag-blue tabular-nums shrink-0">
               {selectedCount > 0 ? `${selectedCount} ${t("selected")}` : t("Extract All")}
-            </p>
+            </span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-ink-muted hover:text-ink-primary p-1 rounded-lg hover:bg-hover transition-colors duration-100"
+            className="text-ink-secondary hover:text-ink-primary p-1 rounded-[6px] hover:bg-base/60 transition-colors duration-100"
           >
             <X size={15} weight="bold" />
           </button>
         </div>
 
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <label className="text-[12.5px] font-medium text-ink-secondary">{t("Output Folder")}</label>
-            <div className="inline-flex items-center gap-2 text-[12px] text-ink-secondary">
-              <span>{t("Smart Extract")}</span>
-              <Switch checked={smartExtract} onChange={setSmartExtract} ariaLabel={t("Smart Extract")} />
+        <div className="p-5 space-y-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-[12.5px] font-medium text-ink-secondary">{t("Output Folder")}</label>
+              <div className="inline-flex items-center gap-2 text-[12px] text-ink-secondary">
+                <span>{t("Smart Extract")}</span>
+                <Switch checked={smartExtract} onChange={setSmartExtract} ariaLabel={t("Smart Extract")} />
+              </div>
             </div>
-          </div>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={outputDir}
-              onChange={(e) => {
-                setSmartExtract(false);
-                setOutputDir(e.target.value);
-              }}
-              className="flex-1 px-3 py-1.5 rounded-lg bg-subtle border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
-            />
-            <button
-              type="button"
-              onClick={browseOutput}
-              className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium"
-            >
-              <FolderOpen size={14} />
-              <span>{t("Browse")}</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="space-y-1.5">
-          <label className="text-[12.5px] font-medium text-ink-secondary">{t("Overwrite Mode")}</label>
-          <div className="grid grid-cols-3 rounded-lg border border-line-subtle bg-hover p-0.5 gap-0.5">
-            {(["overwrite", "skip", "error"] as OverwriteMode[]).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setOverwriteMode(mode)}
-                className={`px-2.5 py-1.5 rounded-[6px] text-[12.5px] font-medium transition-colors duration-100 ${
-                  overwriteMode === mode
-                    ? "bg-base text-ink-primary shadow-thumb border border-line-subtle/80"
-                    : "text-ink-secondary hover:text-ink-primary"
-                }`}
-              >
-                {t(mode.charAt(0).toUpperCase() + mode.slice(1))}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div className="space-y-1.5">
-            <label className="text-[12.5px] font-medium text-ink-secondary">
-              {t("Filename Encoding")}
-            </label>
-            <select
-              value={encoding}
-              onChange={(e) => setEncoding(e.target.value as FilenameEncoding)}
-              className="w-full px-2.5 py-1.5 rounded-lg bg-subtle border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
-            >
-              <option value="auto">{t("Auto")}</option>
-              <option value="utf8">UTF-8</option>
-              <option value="gbk">GBK / GB18030 (CP936)</option>
-              <option value="shift_jis">Shift-JIS (CP932)</option>
-              <option value="euc_kr">EUC-KR (CP949)</option>
-              <option value="windows1251">Windows-1251</option>
-            </select>
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="text-[12.5px] font-medium text-ink-secondary">
-              {t("Password (optional)")}
-            </label>
-            <div className="relative">
+            <div className="flex gap-2">
               <input
-                type={showPassword ? "text" : "password"}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full pl-3 pr-8 py-1.5 rounded-lg bg-subtle border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
+                type="text"
+                value={outputDir}
+                onChange={(e) => {
+                  setSmartExtract(false);
+                  setOutputDir(e.target.value);
+                }}
+                className="flex-1 px-3 py-1.5 rounded-[6px] bg-base border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
               />
               <button
                 type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                onClick={browseOutput}
+                className="btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] text-[12.5px] font-medium"
               >
-                {showPassword ? <EyeSlash size={14} /> : <Eye size={14} />}
+                <FolderOpen size={14} />
+                <span>{t("Browse")}</span>
               </button>
             </div>
           </div>
-        </div>
 
-        <div className="inset-group divide-y divide-line-subtle">
-          <div className="px-3.5 py-2.5 flex items-center justify-between text-[12.5px] text-ink-primary">
-            <span>{t("Keep Folder Structure")}</span>
-            <Switch
-              checked={keepPaths}
-              onChange={setKeepPaths}
-              ariaLabel={t("Keep Folder Structure")}
-            />
+          <div className="space-y-1.5">
+            <label className="text-[12.5px] font-medium text-ink-secondary">{t("Overwrite Mode")}</label>
+            <div className="grid grid-cols-3 rounded-[8px] border border-line-subtle bg-subtle p-[3px] gap-0.5">
+              {(["overwrite", "skip", "error"] as OverwriteMode[]).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setOverwriteMode(mode)}
+                  className={`px-2.5 py-1.5 rounded-[5px] text-[12.5px] transition-colors duration-100 ${
+                    overwriteMode === mode
+                      ? "bg-base text-accent-fg font-semibold shadow-xs border border-line-subtle"
+                      : "text-ink-secondary font-medium hover:text-ink-primary"
+                  }`}
+                >
+                  {t(mode.charAt(0).toUpperCase() + mode.slice(1))}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {systemInfo?.amsi_available && (
-            <div className="px-3.5 py-2.5 flex items-center justify-between text-[12.5px] text-ink-primary">
-              <span>{t("AMSI Malware Scan")}</span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <label className="text-[12.5px] font-medium text-ink-secondary">
+                {t("Filename Encoding")}
+              </label>
+              <select
+                value={encoding}
+                onChange={(e) => setEncoding(e.target.value as FilenameEncoding)}
+                className="w-full px-2.5 py-1.5 rounded-[6px] bg-base border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
+              >
+                <option value="auto">{t("Auto")}</option>
+                <option value="utf8">UTF-8</option>
+                <option value="gbk">GBK / GB18030 (CP936)</option>
+                <option value="shift_jis">Shift-JIS (CP932)</option>
+                <option value="euc_kr">EUC-KR (CP949)</option>
+                <option value="windows1251">Windows-1251</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[12.5px] font-medium text-ink-secondary">
+                {t("Password (optional)")}
+              </label>
+              <div className="relative">
+                <input
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full pl-3 pr-8 py-1.5 rounded-[6px] bg-base border border-line-subtle text-[12.5px] text-ink-primary focus:outline-none focus:border-accent"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                >
+                  {showPassword ? <EyeSlash size={14} /> : <Eye size={14} />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="border-y border-line-soft divide-y divide-line-soft">
+            <div className="py-2.5 flex items-center justify-between text-[12.5px] text-ink-primary">
+              <span>{t("Keep Folder Structure")}</span>
               <Switch
-                checked={scanFiles}
-                onChange={setScanFiles}
-                ariaLabel={t("AMSI Malware Scan")}
+                checked={keepPaths}
+                onChange={setKeepPaths}
+                ariaLabel={t("Keep Folder Structure")}
               />
             </div>
-          )}
+
+            {systemInfo?.amsi_available && (
+              <div className="py-2.5 flex items-center justify-between text-[12.5px] text-ink-primary">
+                <span>{t("AMSI Malware Scan")}</span>
+                <Switch
+                  checked={scanFiles}
+                  onChange={setScanFiles}
+                  ariaLabel={t("AMSI Malware Scan")}
+                />
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className="flex justify-end gap-2 pt-2 border-t border-line-subtle">
+        <div className="px-5 py-3 bg-subtle border-t border-line-subtle flex justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="btn-secondary px-3.5 py-1.5 rounded-lg text-[12.5px] font-medium"
+            className="btn-secondary px-3.5 py-1.5 rounded-[6px] text-[12.5px] font-medium"
           >
             {t("Cancel")}
           </button>
           <button
             type="submit"
             disabled={!outputDir.trim()}
-            className="btn-primary px-4 py-1.5 rounded-lg text-[12.5px] font-medium"
+            className="btn-primary px-4 py-1.5 rounded-[6px] text-[12.5px] font-medium"
           >
             {t("Extract Now")}
           </button>
