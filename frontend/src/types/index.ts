@@ -1,6 +1,7 @@
 export type PageKey = "explorer" | "compress";
 
 export type ArchiveFormat =
+  | "cpio"
   | "seven_zip"
   | "zip"
   | "tar"
@@ -44,12 +45,14 @@ export type OverwriteMode = "overwrite" | "skip" | "error";
 export type FilenameEncoding =
   | "utf8"
   | "auto"
+  | "euc_jp"
+  | "cp437"
   | "shift_jis"
   | "gbk"
   | "euc_kr"
   | "windows1251";
 
-export type HashAlgorithm = "crc32" | "sha256" | "blake3";
+export type HashAlgorithm = "md5" | "sha1" | "sha512" | "crc32" | "sha256" | "blake3";
 
 export type ThemeMode = "light" | "dark" | "system";
 
@@ -61,6 +64,7 @@ export interface ArchiveEntry {
 }
 
 export interface ArchiveInspection {
+  auto_extract_available: boolean;
   archive_path: string;
   format: ArchiveFormat;
   backend_kind: BackendKind;

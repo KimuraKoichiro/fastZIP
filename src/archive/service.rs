@@ -1,4 +1,4 @@
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -29,6 +29,7 @@ pub struct ArchiveInspection {
     pub backend_available: bool,
     pub backend_detail: String,
     pub suggested_output_dir: PathBuf,
+    pub auto_extract_available: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +71,8 @@ impl ArchiveService {
             backend_available: status.available,
             backend_detail: status.detail,
             suggested_output_dir: default_output_dir(path),
+            auto_extract_available: super::capabilities::capability(format, status.available)
+                .auto_extract,
         })
     }
 
@@ -400,16 +403,11 @@ impl ArchiveService {
 
 /// Read stdin into a NamedTempFile with the appropriate extension for format detection.
 fn read_stdin_to_temp(format: ArchiveFormat) -> Result<tempfile::NamedTempFile> {
-    let mut data = Vec::new();
-    io::stdin()
-        .read_to_end(&mut data)
-        .context("Failed to read archive from stdin")?;
     let mut temp_file = tempfile::Builder::new()
         .suffix(format.default_extension())
         .tempfile()
         .context("Failed to create temp file for stdin archive")?;
-    temp_file
-        .write_all(&data)
+    io::copy(&mut io::stdin().lock(), &mut temp_file)
         .context("Failed to write stdin data to temp file")?;
     temp_file.flush().context("Failed to flush temp file")?;
     Ok(temp_file)
@@ -422,9 +420,10 @@ mod tests {
     #[test]
     fn inspection_routes_rar_to_the_separate_adapter() {
         let service = ArchiveService::new();
-        let inspection = service
-            .inspect_archive(Path::new("D:\\archives\\sample.rar"))
-            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("sample");
+        std::fs::write(&path, b"Rar!\x1a\x07\x00").unwrap();
+        let inspection = service.inspect_archive(&path).unwrap();
 
         assert_eq!(inspection.format, ArchiveFormat::Rar);
         assert_eq!(inspection.backend_kind, BackendKind::RarAdapter);

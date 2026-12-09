@@ -137,6 +137,18 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
                 ))
             })
         }
+        ArchiveFormat::Cpio => {
+            let entries = super::cpio::visit(open_archive_input_reader(path)?.0, |_, _, _| Ok(()))?;
+            Ok(TestReport {
+                archive_path: path.to_owned(),
+                format,
+                entries_tested: entries.len() as u64,
+                entries_failed: 0,
+                bytes_read: entries.iter().filter_map(|e| e.uncompressed_size).sum(),
+                elapsed: started.elapsed(),
+                errors: Vec::new(),
+            })
+        }
         ArchiveFormat::Wim | ArchiveFormat::Iso => {
             bail!("Integrity testing is not supported for WIM/ISO archives")
         }

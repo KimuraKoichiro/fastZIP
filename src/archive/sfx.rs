@@ -77,10 +77,9 @@ fn embed_sfx_stub() -> Result<Vec<u8>> {
 /// and writes the result to `output_path`.
 pub fn wrap_sfx(archive_path: &Path, output_path: &Path, format: CompressionFormat) -> Result<()> {
     let stub_bytes = locate_sfx_stub()?;
-    let archive_bytes = fs::read(archive_path)
-        .with_context(|| format!("Failed to read archive: {}", archive_path.display()))?;
-
-    let archive_size = archive_bytes.len() as u64;
+    let mut input = fs::File::open(archive_path)
+        .with_context(|| format!("Failed to open {}", archive_path.display()))?;
+    let archive_size = input.metadata()?.len();
     let tag = format_tag(format);
 
     let mut footer = [0u8; FOOTER_SIZE];
@@ -88,12 +87,18 @@ pub fn wrap_sfx(archive_path: &Path, output_path: &Path, format: CompressionForm
     footer[8..12].copy_from_slice(&tag.to_le_bytes());
     footer[12..20].copy_from_slice(&archive_size.to_le_bytes());
 
-    let mut output = fs::File::create(output_path)
-        .with_context(|| format!("Failed to create SFX output: {}", output_path.display()))?;
-
+    let parent = output_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut output = tempfile::NamedTempFile::new_in(parent)?;
     output.write_all(&stub_bytes)?;
-    output.write_all(&archive_bytes)?;
+    anyhow::ensure!(
+        std::io::copy(&mut input, &mut output)? == archive_size,
+        "Archive changed during SFX creation"
+    );
     output.write_all(&footer)?;
-
+    output.flush()?;
+    output.persist(output_path)?;
     Ok(())
 }

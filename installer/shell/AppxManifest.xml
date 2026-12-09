@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+ xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+ xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+ xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+ xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+ xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+ xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+ IgnorableNamespaces="uap uap10 desktop4 desktop5 com rescap">
+ <Identity Name="FastZIP.NextGeneration.Menu" Publisher="CN=FastZIP Next Generation" Version="0.4.0.1" ProcessorArchitecture="x64"/>
+ <Properties><DisplayName>FastZIP</DisplayName><PublisherDisplayName>FastZIP Next Generation</PublisherDisplayName><Logo>fastzip-icon.png</Logo><uap10:AllowExternalContent>true</uap10:AllowExternalContent></Properties>
+ <Resources><Resource Language="ja-JP"/><Resource Language="en-US"/></Resources>
+ <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0"/></Dependencies>
+ <Applications><Application Id="FastZIP" Executable="fastzip-cli.exe" uap10:RuntimeBehavior="win32App" uap10:TrustLevel="mediumIL">
+ <uap:VisualElements AppListEntry="none" DisplayName="FastZIP" Description="FastZIP" BackgroundColor="transparent" Square150x150Logo="fastzip-icon.png" Square44x44Logo="fastzip-icon.png"/>
+ <Extensions>
+ <com:Extension Category="windows.comServer"><com:ComServer><com:SurrogateServer DisplayName="FastZIP">
+ <com:Class Id="18c48034-ef6e-4d00-bb58-f6e8a8f7321b" Path="fastzip_shell.dll" ThreadingModel="STA"/>
+ <com:Class Id="35302fb9-3b77-4338-8275-1d8c50d96db3" Path="fastzip_shell.dll" ThreadingModel="STA"/>
+ </com:SurrogateServer></com:ComServer></com:Extension>
+ <desktop4:Extension Category="windows.fileExplorerContextMenus"><desktop4:FileExplorerContextMenus><desktop5:ItemType Type="*">
+ <desktop5:Verb Id="FastZIPFiles" Clsid="18c48034-ef6e-4d00-bb58-f6e8a8f7321b"/>
+ </desktop5:ItemType><desktop5:ItemType Type="Directory">
+ <desktop5:Verb Id="FastZIPDirectories" Clsid="35302fb9-3b77-4338-8275-1d8c50d96db3"/>
+ </desktop5:ItemType></desktop4:FileExplorerContextMenus></desktop4:Extension>
+ </Extensions></Application></Applications>
+ <Capabilities><rescap:Capability Name="runFullTrust"/></Capabilities>
+</Package>

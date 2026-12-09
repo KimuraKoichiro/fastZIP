@@ -1,6 +1,5 @@
 import { useEffect } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { ARCHIVE_EXTENSIONS } from "../lib/format";
 import { useUIStore } from "../state/uiStore";
 import { useExplorerStore } from "../state/explorerStore";
 
@@ -27,7 +26,6 @@ export function useKeyboardShortcuts() {
         e.preventDefault();
         open({
           multiple: false,
-          filters: [{ name: "Archives", extensions: ARCHIVE_EXTENSIONS }],
         }).then((selected) => {
           if (typeof selected === "string" && selected) {
             useUIStore.getState().setPage("explorer");

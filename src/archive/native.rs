@@ -1,6 +1,6 @@
 use std::env;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,6 +30,7 @@ pub(crate) const ARCHIVE_IO_BUF_BYTES: usize = 512 * 1024;
 
 pub(crate) enum ArchiveInputReader {
     Single(BufReader<File>),
+    Embedded(BufReader<super::embedded::EmbeddedFile>),
     Split(BufReader<SplitVolumeReader>),
 }
 
@@ -37,6 +38,7 @@ impl Read for ArchiveInputReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Single(reader) => reader.read(buf),
+            Self::Embedded(reader) => reader.read(buf),
             Self::Split(reader) => reader.read(buf),
         }
     }
@@ -46,6 +48,7 @@ impl Seek for ArchiveInputReader {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         match self {
             Self::Single(reader) => reader.seek(pos),
+            Self::Embedded(reader) => reader.seek(pos),
             Self::Split(reader) => reader.seek(pos),
         }
     }
@@ -141,6 +144,9 @@ impl NativeBackend {
                 parallel_decode_threads(),
             )),
             ArchiveFormat::Rar => bail!("RAR archives are handled by the RAR adapter"),
+            ArchiveFormat::Cpio => {
+                super::cpio::visit(open_archive_input_reader(path)?.0, |_, _, _| Ok(()))
+            }
             ArchiveFormat::Wim => {
                 let resolved = resolve_archive_input(path)?;
                 let res = wim::list_wim(&resolved.physical_path);
@@ -350,6 +356,9 @@ impl NativeBackend {
                 should_cancel,
             ),
             ArchiveFormat::Rar => bail!("RAR archives are handled by the RAR adapter"),
+            ArchiveFormat::Cpio => {
+                bail!("CPIO は自動判別してここに解凍、またはフォルダに解凍を使用してください")
+            }
             ArchiveFormat::Wim => {
                 let resolved = resolve_archive_input(path)?;
                 let res = wim::extract_wim(
@@ -573,10 +582,21 @@ pub(crate) fn logical_archive_input_path(path: &Path) -> Result<PathBuf> {
 
 pub(crate) fn open_archive_input_reader(path: &Path) -> Result<(ArchiveInputReader, PathBuf)> {
     let Some((base_path, part_index, _width)) = split_volume_base_path(path) else {
-        return Ok((
-            ArchiveInputReader::Single(open_archive_buffered(path)?),
-            path.to_path_buf(),
-        ));
+        let mut reader = open_archive_buffered(path)?;
+        if reader.fill_buf()?.starts_with(b"MZ")
+            && let Some(payload) =
+                super::embedded::EmbeddedFile::from_footer(reader.get_ref().try_clone()?)?
+        {
+            return Ok((
+                ArchiveInputReader::Embedded(BufReader::new(payload)),
+                path.to_owned(),
+            ));
+        }
+        // A cloned file handle shares its underlying offset with the buffered reader.
+        if !reader.buffer().is_empty() {
+            reader.rewind()?;
+        }
+        return Ok((ArchiveInputReader::Single(reader), path.to_owned()));
     };
 
     if part_index != 1 {
@@ -689,38 +709,15 @@ mod tests {
 
     #[test]
     fn detects_common_archive_kinds() {
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("bundle.zip");
+        fs::write(&file, b"7z\xbc\xaf\x27\x1c").unwrap();
         assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.7z")).unwrap(),
+            ArchiveFormat::detect(&file).unwrap(),
             ArchiveFormat::SevenZip
         );
-        assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.tar.gz")).unwrap(),
-            ArchiveFormat::TarGz
-        );
-        assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.tbz2")).unwrap(),
-            ArchiveFormat::TarBz2
-        );
-        assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.txz")).unwrap(),
-            ArchiveFormat::TarXz
-        );
-        assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.zip")).unwrap(),
-            ArchiveFormat::Zip
-        );
-        assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.zip.001")).unwrap(),
-            ArchiveFormat::Zip
-        );
-        assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.7z.001")).unwrap(),
-            ArchiveFormat::SevenZip
-        );
-        assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.gz")).unwrap(),
-            ArchiveFormat::Gz
-        );
+        fs::write(&file, b"plain text").unwrap();
+        assert!(ArchiveFormat::detect(&file).is_err());
     }
 
     #[test]

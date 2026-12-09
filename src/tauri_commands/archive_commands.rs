@@ -572,3 +572,30 @@ fn compute_eta(processed: u64, total: u64, elapsed_secs: f64) -> Option<f64> {
 pub fn cancel_archive_task(task_id: u64) -> bool {
     cancel_task(task_id)
 }
+
+#[tauri::command]
+pub async fn auto_extract(
+    path: PathBuf,
+    folder: bool,
+    password: Option<String>,
+    encoding: FilenameEncoding,
+) -> Result<PathBuf, String> {
+    use crate::archive::auto_extract::{Destination, extract_with_progress};
+    tauri::async_runtime::spawn_blocking(move || {
+        extract_with_progress(
+            &path,
+            if folder {
+                Destination::Folder
+            } else {
+                Destination::Here
+            },
+            encoding,
+            false,
+            password.as_deref(),
+            &mut |_, _, _| Ok(()),
+        )
+        .map_err(|error| format!("{error:#}"))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}

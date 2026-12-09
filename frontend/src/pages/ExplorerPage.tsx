@@ -32,7 +32,6 @@ import { useSettingsStore } from "../state/settingsStore";
 import { useI18n } from "../hooks/useI18n";
 import { tauriInvoke } from "../lib/tauri";
 import {
-  ARCHIVE_EXTENSIONS,
   basename,
   dirname,
   formatBytes,
@@ -148,7 +147,6 @@ export default function ExplorerPage() {
   const browseArchive = async () => {
     const selected = await open({
       multiple: false,
-      filters: [{ name: "Archives", extensions: ARCHIVE_EXTENSIONS }],
     });
     if (typeof selected === "string" && selected) {
       await openArchive(selected);
@@ -225,6 +223,19 @@ export default function ExplorerPage() {
     () => Boolean(focusedPath && rows.find((r) => r.fullPath === focusedPath && !r.isDir)),
     [focusedPath, rows],
   );
+
+  const [autoExtracting, setAutoExtracting] = useState(false);
+  const autoExtract = async (folder: boolean) => {
+    setAutoExtracting(true);
+    try {
+      const output = await tauriInvoke<string>("auto_extract", { path: archivePath, folder, encoding, password });
+      addToast(output, "success");
+    } catch (err) {
+      addToast(String(err), "error");
+    } finally {
+      setAutoExtracting(false);
+    }
+  };
 
   const runSmartExtract = (selectedOnly: string[] | null) => {
     if (!archivePath) return;
@@ -648,21 +659,21 @@ export default function ExplorerPage() {
             <option value="utf8">UTF-8</option>
             <option value="gbk">GBK</option>
             <option value="shift_jis">Shift-JIS</option>
+            <option value="euc_jp">EUC-JP</option>
+            <option value="cp437">CP437</option>
             <option value="euc_kr">EUC-KR</option>
             <option value="windows1251">Win-1251</option>
           </select>
 
-          {inspection?.format !== "wim" && (
-            <button
-              type="button"
-              onClick={() => runSmartExtract(null)}
-              disabled={loading || entries.length === 0}
-              className="btn-primary h-[29px] inline-flex items-center gap-1.5 px-3 rounded-[6px] text-[12px] font-medium"
-            >
-              <Export size={13} weight="bold" />
-              <span>{t("Smart Extract")}</span>
-            </button>
-          )}
+          {inspection?.auto_extract_available &&
+            [false, true].map((folder) => (
+              <button key={String(folder)} type="button"
+                onClick={() => void autoExtract(folder)} disabled={loading || autoExtracting}
+                className="btn-primary h-[29px] inline-flex items-center gap-1.5 px-3 rounded-[6px] text-[12px] font-medium">
+                {folder ? <FolderOpen size={13} /> : <Export size={13} />}
+                {t(folder ? "Auto-detect and extract to folder" : "Auto-detect and extract here")}
+              </button>
+            ))}
 
           <button
             type="button"

@@ -4,6 +4,9 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+#[cfg(windows)]
+mod shell_worker;
+
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -46,6 +49,30 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// 従来の Windows 右クリックメニューをユーザー単位で管理します
+    Shell {
+        #[arg(value_parser=["install","uninstall","status"])]
+        action: String,
+    },
+    #[cfg(windows)]
+    #[command(hide = true)]
+    ShellFile {
+        #[arg(value_parser=["here","folder"])]
+        mode: String,
+        path: PathBuf,
+    },
+    #[cfg(windows)]
+    #[command(hide = true)]
+    ShellWorker {
+        #[arg(value_parser=["here","folder","open","zip","7z"])]
+        mode: String,
+    },
+    /// 実データから形式を判別します
+    Detect {
+        archive: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     Test {
         archive: PathBuf,
         #[arg(long)]
@@ -61,7 +88,23 @@ enum Command {
         format: Option<ArchiveFormatArg>,
     },
     Extract {
-        archive: PathBuf,
+        #[arg(required = true)]
+        archive: Vec<PathBuf>,
+        /// アーカイブの親ディレクトリに解凍します
+        #[arg(long, conflicts_with_all = ["to_folder","output","flat","overwrite","password","scan","format"])]
+        here: bool,
+        /// アーカイブ名から新しいフォルダを作成して解凍します
+        #[arg(long, conflicts_with_all = ["output","flat","overwrite","password","scan","format"])]
+        to_folder: bool,
+        /// 内部アーカイブを最大4段まで解凍します
+        #[arg(long, conflicts_with_all=["output","flat","overwrite","format","password","scan"])]
+        recursive: bool,
+        /// 標準入力の1行をパスワードとして使います
+        #[arg(long, conflicts_with = "password")]
+        password_stdin: bool,
+        /// 内容を自動判別します（既定）
+        #[arg(long)]
+        auto: bool,
         #[arg(short, long)]
         output: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = OverwriteArg::Overwrite)]
@@ -106,12 +149,19 @@ enum Command {
         )]
         modern_7z: bool,
     },
-    Formats,
+    Formats {
+        #[arg(long)]
+        json: bool,
+    },
     Backends,
+    #[command(
+        visible_alias = "hash",
+        about = "ハッシュ値を計算します。MD5・SHA-1 は互換性照合専用です"
+    )]
     Checksum {
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        #[arg(long, value_enum, default_value_t = HashAlgoArg::Sha256)]
+        #[arg(long, visible_alias="algorithm", value_enum, default_value_t = HashAlgoArg::Sha256)]
         algo: HashAlgoArg,
     },
     Benchmark {
@@ -179,6 +229,9 @@ enum ArchiveFormatArg {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum HashAlgoArg {
+    Md5,
+    Sha1,
+    Sha512,
     #[value(name = "sha256")]
     Sha256,
     #[value(name = "blake3")]
@@ -199,6 +252,77 @@ fn run() -> Result<()> {
     let service = ArchiveService::new();
 
     match cli.command {
+        Command::Shell { action } => {
+            if action == "status" {
+                println!(
+                    "{}",
+                    if settings::load_shell_menu_enabled()? {
+                        "installed"
+                    } else {
+                        "unregistered"
+                    }
+                );
+            } else {
+                let gui = std::env::current_exe()?.with_file_name("fastzip.exe");
+                anyhow::ensure!(
+                    action == "uninstall"
+                        || (gui.is_file() && gui.with_file_name("fastzip-action.exe").is_file()),
+                    "GUI とシェルランチャーを含む配布版が必要です"
+                );
+                settings::save_shell_menu_enabled(&gui, action == "install", false)?;
+            }
+        }
+        #[cfg(windows)]
+        Command::ShellFile { mode, path } => {
+            if let Err(error) = shell_worker::extract_file(&path, mode == "folder") {
+                shell_worker::show_error(&format!("解凍できませんでした。\n{error:#}"));
+                return Err(error);
+            }
+        }
+        #[cfg(windows)]
+        Command::ShellWorker { mode } => shell_worker::execute(&mode)?,
+        Command::Detect { archive, json } => {
+            let inspection = service.inspect_archive(&archive);
+            let inspection = match inspection {
+                Ok(info) => info,
+                Err(error) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({"format":null,"confidence":"unknown","error":error.to_string()})
+                        );
+                    }
+                    return Err(error);
+                }
+            };
+            let format = inspection.format;
+            if json {
+                let layered = matches!(
+                    format,
+                    ArchiveFormat::TarGz
+                        | ArchiveFormat::TarBz2
+                        | ArchiveFormat::TarXz
+                        | ArchiveFormat::TarZst
+                        | ArchiveFormat::TarLz4
+                );
+                let evidence = if layered {
+                    "stream_signature_and_tar_checksum"
+                } else if format == ArchiveFormat::Tar {
+                    "tar_checksum"
+                } else {
+                    "format_signature"
+                };
+                let cap = archive::capabilities::capability(format, inspection.backend_available);
+                println!(
+                    "{}",
+                    serde_json::json!({"format":format,"extension":format.default_extension(),"outer":if layered {format.default_extension().trim_start_matches(".tar.")}else{format.default_extension().trim_start_matches('.')},
+                   "inner":if layered {Some("tar")}else{None},"evidence":evidence,"confidence":if layered || format==ArchiveFormat::Tar {"high"}else{"probable"},
+                   "backend":cap.backend,"extract":cap.extract,"auto_extract":cap.auto_extract,"list":cap.list,"encrypted":null,"damaged":null,"error":null})
+                );
+            } else {
+                println!("{format}");
+            }
+        }
         Command::Test {
             archive,
             password,
@@ -295,6 +419,11 @@ fn run() -> Result<()> {
         }
         Command::Extract {
             archive,
+            here,
+            to_folder,
+            auto: _,
+            recursive,
+            password_stdin,
             output,
             overwrite,
             flat,
@@ -303,7 +432,56 @@ fn run() -> Result<()> {
             codepage,
             scan,
         } => {
-            let filename_encoding = parse_codepage(codepage.as_deref());
+            let password = if password_stdin {
+                anyhow::ensure!(
+                    !archive.iter().any(|p| is_stdin_path(p)),
+                    "アーカイブとパスワードを同時に標準入力から取得できません"
+                );
+                use std::io::{BufRead, Read};
+                let mut line = String::new();
+                std::io::stdin().lock().take(8193).read_line(&mut line)?;
+                anyhow::ensure!(line.len() <= 8192, "パスワードが長すぎます");
+                Some(line.trim_end_matches(['\r', '\n']).to_owned())
+            } else {
+                password
+            };
+            let filename_encoding = if (here || to_folder || recursive) && codepage.is_none() {
+                FilenameEncoding::Auto
+            } else {
+                parse_codepage(codepage.as_deref())
+            };
+            if here || to_folder || recursive {
+                use archive::auto_extract::{self, Destination};
+                let mode = if here {
+                    Destination::Here
+                } else {
+                    Destination::Folder
+                };
+                for path in archive {
+                    anyhow::ensure!(
+                        !is_stdin_path(&path),
+                        "このモードにはファイルパスが必要です"
+                    );
+                    println!(
+                        "{}",
+                        auto_extract::extract_with_progress(
+                            &path,
+                            mode,
+                            filename_encoding,
+                            recursive,
+                            password.as_deref(),
+                            &mut |_, _, _| Ok(())
+                        )?
+                        .display()
+                    );
+                }
+                return Ok(());
+            }
+            anyhow::ensure!(
+                archive.len() == 1,
+                "複数選択には --here または --to-folder を指定してください"
+            );
+            let archive = archive.into_iter().next().unwrap();
             if is_stdin_path(&archive) {
                 let fmt = format.ok_or_else(|| {
                     anyhow::anyhow!("--format is required when reading archive from stdin")
@@ -446,7 +624,19 @@ fn run() -> Result<()> {
                 println!("output bytes: {}", report.output_bytes);
             }
         }
-        Command::Formats => {
+        Command::Formats { json } => {
+            if json {
+                let rar = service
+                    .backend_statuses()
+                    .iter()
+                    .any(|b| b.kind == archive::BackendKind::RarAdapter && b.available);
+                let rows = archive::capabilities::FORMATS
+                    .iter()
+                    .map(|&f| archive::capabilities::capability(f, rar))
+                    .collect::<Vec<_>>();
+                println!("{}", serde_json::to_string_pretty(&rows)?);
+                return Ok(());
+            }
             for suffix in all_supported_formats() {
                 println!("{suffix}");
             }
@@ -463,6 +653,9 @@ fn run() -> Result<()> {
         Command::Checksum { files, algo } => {
             use hash::{HashAlgorithm, file_checksum};
             let algorithm = match algo {
+                HashAlgoArg::Md5 => HashAlgorithm::Md5,
+                HashAlgoArg::Sha1 => HashAlgorithm::Sha1,
+                HashAlgoArg::Sha512 => HashAlgorithm::Sha512,
                 HashAlgoArg::Sha256 => HashAlgorithm::Sha256,
                 HashAlgoArg::Blake3 => HashAlgorithm::Blake3,
                 HashAlgoArg::Crc32 => HashAlgorithm::Crc32,
@@ -481,7 +674,7 @@ fn run() -> Result<()> {
                             result.elapsed,
                         );
                     }
-                    Err(e) => eprintln!("{}: {e:#}", file.display()),
+                    Err(e) => return Err(e.context(file.display().to_string())),
                 }
             }
         }

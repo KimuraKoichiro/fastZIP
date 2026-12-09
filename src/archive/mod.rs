@@ -1,10 +1,15 @@
+pub mod auto_extract;
+pub mod capabilities;
 pub(crate) mod codecs;
+mod cpio;
 pub mod diff;
+mod embedded;
 mod iso;
 pub(crate) mod native;
 mod parallel_stream;
 pub(crate) mod platform;
 pub mod preview;
+pub mod probe;
 mod rar;
 pub mod service;
 mod sfx;
@@ -114,73 +119,12 @@ pub enum ArchiveFormat {
     Rar,
     Wim,
     Iso,
+    Cpio,
 }
 
 impl ArchiveFormat {
     pub fn detect(path: &Path) -> Result<Self> {
-        let name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .map(|value| value.to_ascii_lowercase())
-            .ok_or_else(|| anyhow!("Archive path is missing a valid file name"))?;
-        let name = split_volume_base_name(&name)
-            .map(|(base_name, _, _)| base_name.to_string())
-            .unwrap_or(name);
-
-        if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-            return Ok(Self::TarGz);
-        }
-        if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") {
-            return Ok(Self::TarBz2);
-        }
-        if name.ends_with(".tar.xz") || name.ends_with(".txz") {
-            return Ok(Self::TarXz);
-        }
-        if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
-            return Ok(Self::TarZst);
-        }
-        if name.ends_with(".tar.lz4") || name.ends_with(".tlz4") {
-            return Ok(Self::TarLz4);
-        }
-        if name.ends_with(".7z") {
-            return Ok(Self::SevenZip);
-        }
-        if name.ends_with(".zip") {
-            return Ok(Self::Zip);
-        }
-        if name.ends_with(".tar") {
-            return Ok(Self::Tar);
-        }
-        if name.ends_with(".rar") {
-            return Ok(Self::Rar);
-        }
-        if name.ends_with(".wim") {
-            return Ok(Self::Wim);
-        }
-        if name.ends_with(".iso") {
-            return Ok(Self::Iso);
-        }
-        if name.ends_with(".zst") || name.ends_with(".zstd") {
-            return Ok(Self::Zst);
-        }
-        if name.ends_with(".lz4") {
-            return Ok(Self::Lz4);
-        }
-        if name.ends_with(".gz") {
-            return Ok(Self::Gz);
-        }
-        if name.ends_with(".bz2") {
-            return Ok(Self::Bz2);
-        }
-        if name.ends_with(".xz") {
-            return Ok(Self::Xz);
-        }
-
-        bail!(
-            "Unsupported archive format for {}. Supported formats: {}",
-            path.display(),
-            all_supported_formats().join(", ")
-        )
+        probe::detect(path)
     }
 
     pub fn default_extension(self) -> &'static str {
@@ -201,6 +145,7 @@ impl ArchiveFormat {
             Self::Rar => ".rar",
             Self::Wim => ".wim",
             Self::Iso => ".iso",
+            Self::Cpio => ".cpio",
         }
     }
 
@@ -222,6 +167,7 @@ impl ArchiveFormat {
             Self::Rar => "RAR",
             Self::Wim => "WIM",
             Self::Iso => "ISO",
+            Self::Cpio => "CPIO",
         }
     }
 }
@@ -922,7 +868,7 @@ pub fn all_supported_formats() -> &'static [&'static str] {
     &[
         ".7z", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz",
         ".tar.zst", ".tzst", ".tar.lz4", ".tlz4", ".gz", ".bz2", ".bzip2", ".xz", ".zst", ".zstd",
-        ".lz4", ".rar", ".wim", ".iso",
+        ".lz4", ".rar", ".wim", ".iso", ".cpio",
     ]
 }
 
@@ -5360,6 +5306,13 @@ pub(crate) fn create_archive_from_sources<F>(
 where
     F: FnMut(u64),
 {
+    if let Ok(out) = output_path.canonicalize() {
+        for input in sources {
+            if input.canonicalize().is_ok_and(|p| p == out) {
+                bail!("圧縮元と出力先が同じです: {}", output_path.display());
+            }
+        }
+    }
     if sources.is_empty() {
         bail!("No files or folders were selected for compression");
     }
@@ -5403,7 +5356,7 @@ where
     }
 
     let staged_output = temporary_output_path(output_path)?;
-    let mut output_file = File::create(&staged_output)
+    let mut output_file = File::create_new(&staged_output)
         .with_context(|| format!("Failed to create archive {}", staged_output.display()))?;
     let mut excluded_outputs = vec![
         fs::canonicalize(&staged_output).unwrap_or_else(|_| staged_output.clone()),
@@ -8891,17 +8844,6 @@ fn temporary_output_path(destination: &Path) -> Result<PathBuf> {
 }
 
 fn commit_staged_output_file(staged_output: &Path, destination: &Path) -> Result<()> {
-    if destination.exists() {
-        if destination.is_dir() {
-            bail!(
-                "Cannot replace directory with file: {}",
-                destination.display()
-            );
-        }
-        fs::remove_file(destination)
-            .with_context(|| format!("Failed to replace {}", destination.display()))?;
-    }
-
     fs::rename(staged_output, destination).with_context(|| {
         format!(
             "Failed to move {} into {}",
@@ -8929,11 +8871,19 @@ fn split_staged_output_file_into_volumes(
     let final_parts = (1..=part_count)
         .map(|part_index| split_volume_output_path(destination, part_index, width))
         .collect::<Result<Vec<_>>>()?;
-    let staged_parts = final_parts
-        .iter()
-        .map(|path| temporary_output_path(path))
-        .collect::<Result<Vec<_>>>()?;
-
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if fs::symlink_metadata(destination).is_ok()
+        || !collect_existing_split_volume_paths(destination)?.is_empty()
+    {
+        bail!("既存の分割セットまたは同名アーカイブがあります。別の出力名を指定してください");
+    }
+    let staging = tempfile::tempdir_in(parent)?;
+    let staged_parts: Vec<_> = (0..part_count)
+        .map(|i| staging.path().join(i.to_string()))
+        .collect();
     let result = (|| -> Result<()> {
         let mut input = File::open(staged_output)
             .with_context(|| format!("Failed to open {}", staged_output.display()))?;
@@ -8975,31 +8925,12 @@ fn split_staged_output_file_into_volumes(
             }
         }
 
-        if destination.exists() && destination.is_file() {
-            fs::remove_file(destination)
-                .with_context(|| format!("Failed to replace {}", destination.display()))?;
-        }
-        for existing_part in collect_existing_split_volume_paths(destination)? {
-            if existing_part.is_file() {
-                fs::remove_file(&existing_part)
-                    .with_context(|| format!("Failed to replace {}", existing_part.display()))?;
-            }
-        }
-
-        for (staged_part, final_part) in staged_parts.iter().zip(final_parts.iter()) {
-            if final_part.exists() && final_part.is_file() {
-                fs::remove_file(final_part)
-                    .with_context(|| format!("Failed to replace {}", final_part.display()))?;
-            }
-            fs::rename(staged_part, final_part).with_context(|| {
-                format!(
-                    "Failed to move {} into {}",
-                    staged_part.display(),
-                    final_part.display()
-                )
+        // Publish the entry point last. An existing volume can never be overwritten.
+        for (staged_part, final_part) in staged_parts.iter().zip(&final_parts).rev() {
+            fs::hard_link(staged_part, final_part).with_context(|| {
+                format!("分割ファイルを作成できません: {}", final_part.display())
             })?;
         }
-
         fs::remove_file(staged_output)
             .with_context(|| format!("Failed to remove {}", staged_output.display()))?;
         Ok(())
@@ -9398,11 +9329,11 @@ pub(crate) fn single_file_output_name(path: &Path, suffix: &str) -> Result<OsStr
     let file_name = file_name.to_string_lossy();
 
     if !file_name.to_ascii_lowercase().ends_with(suffix) {
-        bail!(
-            "Archive {} does not end with the expected suffix {}",
-            path.display(),
-            suffix
-        );
+        let mut output = path.file_stem().unwrap_or_default().to_owned();
+        if path.file_name() == Some(output.as_os_str()) {
+            output.push(".out");
+        }
+        return Ok(output);
     }
 
     let output_name = &file_name[..file_name.len() - suffix.len()];

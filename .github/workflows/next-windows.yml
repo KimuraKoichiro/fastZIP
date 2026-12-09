@@ -1,0 +1,75 @@
+name: FastZIP Next Windows
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ["next-v*"]
+permissions:
+  contents: read
+concurrency:
+  group: next-windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10
+      - run: pnpm install --frozen-lockfile
+        working-directory: frontend
+      - run: pnpm build
+        working-directory: frontend
+      - run: cargo fmt --all --check
+      - run: cargo test --locked -p fastzip --no-default-features --bin fastzip-cli
+      - run: cargo build --locked --release --workspace
+      - run: python tools/tests/auto_extract.py target/release/fastzip-cli.exe
+      - run: cargo build --release --locked -p fastzip-shell --example check_commands
+      - name: Test COM commands and multi-selection IPC
+        run: |
+          Copy-Item assets/shell/*.ico target/release
+          python tools/tests/shell_selection.py
+      - name: Assemble Windows packages
+        shell: pwsh
+        run: ./installer/Package-Next.ps1
+      - name: Install, update and uninstall in the runner profile
+        run: ./tools/tests/windows_install.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: FastZIP-Windows-x64
+          path: dist/next/*
+          if-no-files-found: error
+      - name: Capture the running GUI when an interactive desktop is available
+        run: ./tools/tests/capture_gui.ps1
+        continue-on-error: true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: hashFiles('dist/screens/*.png') != ''
+        with:
+          name: FastZIP-GUI-Windows-Server-2022
+          path: dist/screens/*.png
+  publish:
+    if: startsWith(github.ref, 'refs/tags/next-v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: FastZIP-Windows-x64
+          path: assets-to-release
+      - name: Verify and publish preview
+        working-directory: assets-to-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          gh release create "$TAG" --verify-tag --prerelease --title "FastZIP ${TAG#next-v}" --notes-file ../docs/RELEASE_NEXT.ja.md ./*

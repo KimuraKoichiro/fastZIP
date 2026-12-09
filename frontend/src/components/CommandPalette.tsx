@@ -15,7 +15,7 @@ import { useExplorerStore } from "../state/explorerStore";
 import { useSettingsStore } from "../state/settingsStore";
 import { useI18n } from "../hooks/useI18n";
 import { tauriInvoke } from "../lib/tauri";
-import { ARCHIVE_EXTENSIONS, basename } from "../lib/format";
+import { basename } from "../lib/format";
 import type { ThemeMode } from "../types";
 
 interface PaletteItem {
@@ -62,7 +62,6 @@ export default function CommandPalette() {
           close();
           open({
             multiple: false,
-            filters: [{ name: "Archives", extensions: ARCHIVE_EXTENSIONS }],
           }).then((selected) => {
             if (typeof selected === "string" && selected) {
               setPage("explorer");

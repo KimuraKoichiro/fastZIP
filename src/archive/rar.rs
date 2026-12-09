@@ -352,10 +352,6 @@ fn discover_rar_executable() -> Option<PathBuf> {
         candidates.push(PathBuf::from(value));
     }
 
-    candidates.extend(search_path_for("unrar.exe"));
-    candidates.extend(search_path_for("unrar"));
-    candidates.extend(search_path_for("rar.exe"));
-    candidates.extend(search_path_for("rar"));
     candidates.extend([
         PathBuf::from(r"C:\Program Files\WinRAR\UnRAR.exe"),
         PathBuf::from(r"C:\Program Files\WinRAR\rar.exe"),
@@ -363,17 +359,9 @@ fn discover_rar_executable() -> Option<PathBuf> {
         PathBuf::from(r"C:\Program Files (x86)\WinRAR\rar.exe"),
     ]);
 
-    candidates.into_iter().find(|path| path.is_file())
-}
-
-fn search_path_for(program: &str) -> Vec<PathBuf> {
-    env::var_os("PATH")
-        .map(|paths| {
-            env::split_paths(&paths)
-                .map(|path| path.join(program))
-                .collect()
-        })
-        .unwrap_or_default()
+    candidates
+        .into_iter()
+        .find(|path| path.is_absolute() && path.is_file())
 }
 
 fn ensure_trailing_separator(path: &Path) -> OsString {

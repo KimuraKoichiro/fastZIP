@@ -125,6 +125,7 @@ pub fn run() {
             archive_commands::preview_archive_entry,
             archive_commands::get_suggested_output_dir,
             archive_commands::get_backend_statuses,
+            archive_commands::auto_extract,
             archive_commands::start_extract,
             archive_commands::start_compress,
             archive_commands::cancel_archive_task,
@@ -175,7 +176,14 @@ mod tests {
         let file_a = dir.join("hello.txt");
         let arc_z = dir.join("demo.zip");
         std::fs::write(&file_a, b"hi").unwrap();
-        std::fs::write(&arc_z, b"PK").unwrap();
+        std::fs::write(
+            &arc_z,
+            [b'P', b'K', 5, 6]
+                .into_iter()
+                .chain([0; 18])
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
 
         let open_intent =
             parse_launch_intent_from_args(["--archive", arc_z.to_str().unwrap()]).unwrap();
