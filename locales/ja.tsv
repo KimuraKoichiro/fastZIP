@@ -371,3 +371,4 @@ Command Palette	コマンドパレット
 Activity Logs	アクティビティログ
 Auto-detect and extract here	自動判別してここに解凍
 Auto-detect and extract to folder	自動判別してフォルダに解凍
+Use MD5 and SHA-1 only for compatibility checks.	MD5 と SHA-1 は既存データとの互換性照合専用です。

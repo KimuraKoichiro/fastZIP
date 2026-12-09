@@ -1,6 +1,6 @@
 use std::env;
 use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,6 +30,7 @@ pub(crate) const ARCHIVE_IO_BUF_BYTES: usize = 512 * 1024;
 
 pub(crate) enum ArchiveInputReader {
     Single(BufReader<File>),
+    Embedded(BufReader<super::embedded::EmbeddedFile>),
     Split(BufReader<SplitVolumeReader>),
 }
 
@@ -37,6 +38,7 @@ impl Read for ArchiveInputReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Single(reader) => reader.read(buf),
+            Self::Embedded(reader) => reader.read(buf),
             Self::Split(reader) => reader.read(buf),
         }
     }
@@ -46,6 +48,7 @@ impl Seek for ArchiveInputReader {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         match self {
             Self::Single(reader) => reader.seek(pos),
+            Self::Embedded(reader) => reader.seek(pos),
             Self::Split(reader) => reader.seek(pos),
         }
     }
@@ -579,10 +582,21 @@ pub(crate) fn logical_archive_input_path(path: &Path) -> Result<PathBuf> {
 
 pub(crate) fn open_archive_input_reader(path: &Path) -> Result<(ArchiveInputReader, PathBuf)> {
     let Some((base_path, part_index, _width)) = split_volume_base_path(path) else {
-        return Ok((
-            ArchiveInputReader::Single(open_archive_buffered(path)?),
-            path.to_path_buf(),
-        ));
+        let mut reader = open_archive_buffered(path)?;
+        if reader.fill_buf()?.starts_with(b"MZ")
+            && let Some(payload) =
+                super::embedded::EmbeddedFile::from_footer(reader.get_ref().try_clone()?)?
+        {
+            return Ok((
+                ArchiveInputReader::Embedded(BufReader::new(payload)),
+                path.to_owned(),
+            ));
+        }
+        // A cloned file handle shares its underlying offset with the buffered reader.
+        if reader.buffer().starts_with(b"MZ") {
+            reader.rewind()?;
+        }
+        return Ok((ArchiveInputReader::Single(reader), path.to_owned()));
     };
 
     if part_index != 1 {

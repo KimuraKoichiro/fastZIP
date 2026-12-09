@@ -9,6 +9,9 @@ pub async fn calculate_checksum(
 ) -> Result<ChecksumResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let algo = match algorithm.to_lowercase().as_str() {
+            "sha1" => HashAlgorithm::Sha1,
+            "md5" => HashAlgorithm::Md5,
+            "sha512" => HashAlgorithm::Sha512,
             "sha256" => HashAlgorithm::Sha256,
             "blake3" => HashAlgorithm::Blake3,
             "crc32" => HashAlgorithm::Crc32,

@@ -177,6 +177,13 @@ class AutoExtract(unittest.TestCase):
         self.extract(self.zip(), "--here", ok=False)
         self.assertEqual(list(outside.iterdir()), [])
 
+    def test_fastzip_self_extractor_payload(self):
+        archive = self.zip().read_bytes()
+        path = self.root/"firmware.exe"
+        path.write_bytes(b"MZ"+bytes(138)+archive+b"FSTZPSFX"+bytes(4)+len(archive).to_bytes(8,"little"))
+        self.extract(path, "--to-folder")
+        self.verify(self.root/"firmware")
+
     def test_password_stdin(self):
         src = self.root/"input"
         src.write_bytes(b"protected")

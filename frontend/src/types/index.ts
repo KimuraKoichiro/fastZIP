@@ -52,7 +52,7 @@ export type FilenameEncoding =
   | "euc_kr"
   | "windows1251";
 
-export type HashAlgorithm = "crc32" | "sha256" | "blake3";
+export type HashAlgorithm = "md5" | "sha1" | "sha512" | "crc32" | "sha256" | "blake3";
 
 export type ThemeMode = "light" | "dark" | "system";
 

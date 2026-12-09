@@ -154,10 +154,14 @@ enum Command {
         json: bool,
     },
     Backends,
+    #[command(
+        visible_alias = "hash",
+        about = "ハッシュ値を計算します。MD5・SHA-1 は互換性照合専用です"
+    )]
     Checksum {
         #[arg(required = true)]
         files: Vec<PathBuf>,
-        #[arg(long, value_enum, default_value_t = HashAlgoArg::Sha256)]
+        #[arg(long, visible_alias="algorithm", value_enum, default_value_t = HashAlgoArg::Sha256)]
         algo: HashAlgoArg,
     },
     Benchmark {
@@ -225,6 +229,9 @@ enum ArchiveFormatArg {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum HashAlgoArg {
+    Md5,
+    Sha1,
+    Sha512,
     #[value(name = "sha256")]
     Sha256,
     #[value(name = "blake3")]
@@ -646,6 +653,9 @@ fn run() -> Result<()> {
         Command::Checksum { files, algo } => {
             use hash::{HashAlgorithm, file_checksum};
             let algorithm = match algo {
+                HashAlgoArg::Md5 => HashAlgorithm::Md5,
+                HashAlgoArg::Sha1 => HashAlgorithm::Sha1,
+                HashAlgoArg::Sha512 => HashAlgorithm::Sha512,
                 HashAlgoArg::Sha256 => HashAlgorithm::Sha256,
                 HashAlgoArg::Blake3 => HashAlgorithm::Blake3,
                 HashAlgoArg::Crc32 => HashAlgorithm::Crc32,
@@ -664,7 +674,7 @@ fn run() -> Result<()> {
                             result.elapsed,
                         );
                     }
-                    Err(e) => eprintln!("{}: {e:#}", file.display()),
+                    Err(e) => return Err(e.context(file.display().to_string())),
                 }
             }
         }

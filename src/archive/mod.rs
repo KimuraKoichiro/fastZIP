@@ -3,6 +3,7 @@ pub mod capabilities;
 pub(crate) mod codecs;
 mod cpio;
 pub mod diff;
+mod embedded;
 mod iso;
 pub(crate) mod native;
 mod parallel_stream;

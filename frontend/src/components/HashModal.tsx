@@ -85,7 +85,7 @@ export default function HashModal({
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
           {loading && (
             <div className="space-y-2.5 py-1">
               <div className="h-12 rounded-[8px] bg-subtle animate-pulse" />
@@ -102,6 +102,7 @@ export default function HashModal({
 
           {!loading && !error && (
             <div className="space-y-3.5">
+              <p className="text-xs text-ink-secondary">{t("Use MD5 and SHA-1 only for compatibility checks.")}</p>
               <div className="rounded-[8px] border border-line-subtle divide-y divide-line-soft overflow-hidden bg-base">
                 {results.map((r) => {
                   const isMatch = matchedAlgo === r.algorithm;
