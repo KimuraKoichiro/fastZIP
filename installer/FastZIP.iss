@@ -69,8 +69,10 @@ Name: "autostart"; Description: "{cm:TaskAutostart}"; Flags: unchecked
 
 [Files]
 Source: "{#ReleaseDir}\{#MainExeName}"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#ReleaseDir}\{#CliExeName}"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "{#ReleaseDir}\{#CliExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#RepoRoot}\assets\{#IconFileName}"; DestDir: "{app}"; Flags: ignoreversion
+
+Source: "{#RepoRoot}\assets\shell\*.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\FastZIP"; Filename: "{app}\{#MainExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#IconFileName}"
@@ -78,6 +80,16 @@ Name: "{group}\Uninstall FastZIP"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\FastZIP"; Filename: "{app}\{#MainExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#IconFileName}"; Tasks: desktopicon
 
 [Registry]
+Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP01Here"; ValueName: "MUIVerb"; ValueType: string; ValueData: "{cm:FastZIPHere}"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP01Here"; ValueName: "Icon"; ValueType: string; ValueData: "{app}\extract-here.ico"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP01Here"; ValueName: "MultiSelectModel"; ValueType: string; ValueData: "Document"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP01Here"; ValueName: "Position"; ValueType: string; ValueData: "Top"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP01Here\command"; ValueType: string; ValueData: """{app}\{#CliExeName}"" extract --here -- ""%1"""; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP02Folder"; ValueName: "MUIVerb"; ValueType: string; ValueData: "{cm:FastZIPFolder}"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP02Folder"; ValueName: "Icon"; ValueType: string; ValueData: "{app}\extract-folder.ico"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP02Folder"; ValueName: "MultiSelectModel"; ValueType: string; ValueData: "Document"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP02Folder"; ValueName: "Position"; ValueType: string; ValueData: "Top"; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP02Folder\command"; ValueType: string; ValueData: """{app}\{#CliExeName}"" extract --to-folder -- ""%1"""; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\FastZIP.Archive"; ValueType: string; ValueData: "{cm:ArchiveTypeName}"; Flags: uninsdeletekey; Tasks: fileassoc
 Root: HKA; Subkey: "Software\Classes\FastZIP.Archive"; ValueName: "FriendlyTypeName"; ValueType: string; ValueData: "{cm:ArchiveTypeName}"; Tasks: fileassoc
 Root: HKA; Subkey: "Software\Classes\FastZIP.Archive"; ValueName: "AppUserModelID"; ValueType: string; ValueData: "FastZIP"; Tasks: fileassoc
@@ -248,6 +260,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 Filename: "{app}\{#MainExeName}"; Description: "{cm:LaunchFastZIP}"; Flags: nowait postinstall skipifsilent unchecked
 
 [CustomMessages]
+FastZIPHere=Auto-detect and extract here
+FastZIPFolder=Auto-detect and extract to folder
+japanese.FastZIPHere=自動判別してここに解凍
+japanese.FastZIPFolder=自動判別してフォルダに解凍
 TaskDesktopIcon=Create a desktop shortcut
 TaskFileAssociations=Register archive associations and Open With entries
 TaskDefaultApps=Open Windows Default Apps after setup

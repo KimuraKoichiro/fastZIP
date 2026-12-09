@@ -369,3 +369,5 @@ Compression Engines	圧縮エンジン
 About FastZIP	FastZIP について
 Command Palette	コマンドパレット
 Activity Logs	アクティビティログ
+Auto-detect and extract here	自動判別してここに解凍
+Auto-detect and extract to folder	自動判別してフォルダに解凍

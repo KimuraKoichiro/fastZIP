@@ -125,6 +125,7 @@ pub fn run() {
             archive_commands::preview_archive_entry,
             archive_commands::get_suggested_output_dir,
             archive_commands::get_backend_statuses,
+            archive_commands::auto_extract,
             archive_commands::start_extract,
             archive_commands::start_compress,
             archive_commands::cancel_archive_task,
