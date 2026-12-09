@@ -8,7 +8,9 @@ use std::thread::{self, JoinHandle};
 use bzip2::Compression as BzCompression;
 use bzip2::write::BzEncoder;
 use crc32fast::Hasher as Crc32Hasher;
-use flate2::{Compress, Compression, FlushCompress, Status as FlateStatus};
+use flate2::{
+    Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status as FlateStatus,
+};
 use lz4_flex::block::{compress_into, decompress_into, get_maximum_output_size};
 use lz4_flex::frame::FrameDecoder as Lz4FrameDecoder;
 use memmap2::Mmap;
@@ -20,6 +22,13 @@ use zstd::zstd_safe;
 const GZIP_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 const GZIP_DICT_BYTES: usize = 32 * 1024;
 const GZIP_SCRATCH_BYTES: usize = 256 * 1024;
+const GZIP_INDEP_FEXTRA_HEADER: [u8; 18] = [
+    0x1f, 0x8b, 8, 0x04, 0, 0, 0, 0, 0, 0xff, 6, 0, b'F', b'Z', 2, 0, 1, 0,
+];
+const GZIP_EMPTY_STORED_BLOCK: [u8; 5] = [0x00, 0x00, 0x00, 0xFF, 0xFF];
+const GZIP_INDEP_MARKER: [u8; 9] = [0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0xFF, 0xFF];
+const GZIP_PAR_DECODE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+const GZIP_PAR_MAX_CHUNK_COMP_BYTES: usize = 8 * 1024 * 1024;
 const BZIP2_BLOCK_BYTES: usize = 900 * 1024;
 
 const LZ4_FRAME_MAGIC: u32 = 0x184D_2204;
@@ -83,6 +92,7 @@ pub(crate) struct ParallelGzipWriter<W: Write> {
     worker_count: usize,
     max_inflight: usize,
     inflight_count: usize,
+    independent_chunks: bool,
     next_submit_index: usize,
     next_write_index: usize,
     pending_outputs: BTreeMap<usize, GzipChunkResult>,
@@ -107,6 +117,7 @@ impl<W: Write> ParallelGzipWriter<W> {
         let worker_count = threads.clamp(1, 32);
         let max_inflight = worker_count.saturating_mul(2).max(2);
         let level = level.clamp(1, 9);
+        let independent_chunks = level <= 7;
 
         let queue = Arc::new((
             Mutex::new(SharedGzipQueue {
@@ -124,7 +135,7 @@ impl<W: Write> ParallelGzipWriter<W> {
             let cancel = Arc::clone(&cancel);
             let result_tx = result_tx.clone();
             workers.push(thread::spawn(move || {
-                gzip_worker_loop(queue, cancel, result_tx, level);
+                gzip_worker_loop(queue, cancel, result_tx, level, independent_chunks);
             }));
         }
 
@@ -133,6 +144,7 @@ impl<W: Write> ParallelGzipWriter<W> {
             worker_count,
             max_inflight,
             inflight_count: 0,
+            independent_chunks,
             next_submit_index: 0,
             next_write_index: 0,
             pending_outputs: BTreeMap::new(),
@@ -156,8 +168,12 @@ impl<W: Write> ParallelGzipWriter<W> {
 
     fn write_header(&mut self) -> io::Result<()> {
         if !self.header_written {
-            const HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
-            self.inner_mut()?.write_all(&HEADER)?;
+            if self.independent_chunks {
+                self.inner_mut()?.write_all(&GZIP_INDEP_FEXTRA_HEADER)?;
+            } else {
+                const HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+                self.inner_mut()?.write_all(&HEADER)?;
+            }
             self.header_written = true;
         }
         Ok(())
@@ -240,14 +256,20 @@ impl<W: Write> ParallelGzipWriter<W> {
             self.wait_for_one_result()?;
         }
 
-        let next_tail = if !is_last && !data.is_empty() {
-            let start = data.len().saturating_sub(GZIP_DICT_BYTES);
-            Some(data[start..].to_vec())
-        } else {
+        let dict = if self.independent_chunks {
+            self.prev_tail = None;
             None
+        } else {
+            let next_tail = if !is_last && !data.is_empty() {
+                let start = data.len().saturating_sub(GZIP_DICT_BYTES);
+                Some(data[start..].to_vec())
+            } else {
+                None
+            };
+            let prev = self.prev_tail.take();
+            self.prev_tail = next_tail;
+            prev
         };
-        let dict = self.prev_tail.take();
-        self.prev_tail = next_tail;
 
         let index = self.next_submit_index;
         self.next_submit_index += 1;
@@ -384,6 +406,7 @@ fn gzip_worker_loop(
     cancel: Arc<AtomicBool>,
     result_tx: mpsc::Sender<io::Result<GzipChunkResult>>,
     level: u32,
+    emit_indep_marker: bool,
 ) {
     let mut compressor = Compress::new(Compression::new(level), false);
     let mut scratch = vec![0u8; GZIP_SCRATCH_BYTES];
@@ -414,7 +437,7 @@ fn gzip_worker_loop(
             }
         };
 
-        let result = deflate_gzip_chunk(job, &mut compressor, &mut scratch);
+        let result = deflate_gzip_chunk(job, &mut compressor, &mut scratch, emit_indep_marker);
         let is_err = result.is_err();
         if result_tx.send(result).is_err() || is_err {
             break;
@@ -426,6 +449,7 @@ fn deflate_gzip_chunk(
     job: GzipChunkJob,
     compressor: &mut Compress,
     scratch: &mut [u8],
+    emit_indep_marker: bool,
 ) -> io::Result<GzipChunkResult> {
     compressor.reset();
     if let Some(dict) = job.dict.as_deref()
@@ -479,6 +503,15 @@ fn deflate_gzip_chunk(
         if consumed == 0 && produced == 0 {
             return Err(io::Error::other("Parallel GZIP compressor stalled"));
         }
+    }
+
+    if !job.is_last && emit_indep_marker {
+        if !compressed.ends_with(&[0x00, 0x00, 0xFF, 0xFF]) {
+            return Err(io::Error::other(
+                "Parallel GZIP chunk did not terminate with DEFLATE sync marker",
+            ));
+        }
+        compressed.extend_from_slice(&GZIP_EMPTY_STORED_BLOCK);
     }
 
     Ok(GzipChunkResult {
@@ -1581,6 +1614,108 @@ mod tests {
     }
 
     #[test]
+    fn parallel_gzip_reader_roundtrips_and_verifies_crc() {
+        let size = 6 * 1024 * 1024 + 543;
+        let payload: Vec<u8> = (0..size)
+            .map(|i| b"fastzip-parallel-gzip-reader-payload\n"[i % 37])
+            .collect();
+
+        let mut writer = ParallelGzipWriter::new(Vec::new(), 6, 4).unwrap();
+        writer.write_all(&payload).unwrap();
+        let compressed = writer.finish().unwrap();
+
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(temp.path(), &compressed).unwrap();
+        let mmap = unsafe { Mmap::map(temp.as_file()).unwrap() };
+        let mut reader = ParallelGzipReader::try_from_mmap(Arc::new(mmap), 4)
+            .expect("FZ single-member gzip should use parallel reader");
+        assert!(reader.chunk_count() >= 2);
+        let mut decoded = Vec::new();
+        reader.read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, payload);
+
+        // Corrupt the CRC32 trailer and confirm ParallelGzipReader rejects it.
+        let mut bad = compressed;
+        let last_idx = bad.len() - 4;
+        bad[last_idx] ^= 0x5A;
+        let bad_temp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(bad_temp.path(), &bad).unwrap();
+        let bad_mmap = unsafe { Mmap::map(bad_temp.as_file()).unwrap() };
+        let mut bad_reader = ParallelGzipReader::try_from_mmap(Arc::new(bad_mmap), 4)
+            .expect("header + chunks intact so reader engages before trailer verify");
+        let mut bad_out = Vec::new();
+        assert!(bad_reader.read_to_end(&mut bad_out).is_err());
+    }
+
+    #[test]
+    fn parallel_gzip_reader_falls_back_on_concatenated_members() {
+        let payload_a: Vec<u8> = (0..(5 * 1024 * 1024 + 17))
+            .map(|i| b"member-one-fastzip-parallel-gzip\n"[i % 33])
+            .collect();
+        let payload_b: Vec<u8> = (0..(3 * 1024 * 1024 + 29))
+            .map(|i| b"member-two-concatenated-gzip-data\n"[i % 34])
+            .collect();
+
+        let mut wa = ParallelGzipWriter::new(Vec::new(), 6, 4).unwrap();
+        wa.write_all(&payload_a).unwrap();
+        let gz_a = wa.finish().unwrap();
+
+        let mut wb = ParallelGzipWriter::new(Vec::new(), 6, 4).unwrap();
+        wb.write_all(&payload_b).unwrap();
+        let gz_b = wb.finish().unwrap();
+
+        // Case 1: two FastZIP independent-chunk members concatenated
+        let mut cat_fz = Vec::with_capacity(gz_a.len() + gz_b.len());
+        cat_fz.extend_from_slice(&gz_a);
+        cat_fz.extend_from_slice(&gz_b);
+        let t1 = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(t1.path(), &cat_fz).unwrap();
+        let m1 = unsafe { Mmap::map(t1.as_file()).unwrap() };
+        assert!(ParallelGzipReader::try_from_mmap(Arc::new(m1), 4).is_none());
+
+        let (mut r1, _) =
+            crate::archive::native::open_parallel_gzip_reader_for_path(t1.path()).unwrap();
+        let mut out1 = Vec::new();
+        r1.read_to_end(&mut out1).unwrap();
+        assert_eq!(out1.len(), payload_a.len() + payload_b.len());
+        assert_eq!(&out1[..payload_a.len()], &payload_a[..]);
+        assert_eq!(&out1[payload_a.len()..], &payload_b[..]);
+
+        // Case 2: FastZIP member concatenated with standard GzEncoder member
+        let mut std_enc = flate2::write::GzEncoder::new(Vec::new(), Compression::new(6));
+        std_enc.write_all(&payload_b).unwrap();
+        let gz_std = std_enc.finish().unwrap();
+        let mut cat_mixed = Vec::with_capacity(gz_a.len() + gz_std.len());
+        cat_mixed.extend_from_slice(&gz_a);
+        cat_mixed.extend_from_slice(&gz_std);
+        let t2 = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(t2.path(), &cat_mixed).unwrap();
+        let m2 = unsafe { Mmap::map(t2.as_file()).unwrap() };
+        assert!(ParallelGzipReader::try_from_mmap(Arc::new(m2), 4).is_none());
+
+        let (mut r2, _) =
+            crate::archive::native::open_parallel_gzip_reader_for_path(t2.path()).unwrap();
+        let mut out2 = Vec::new();
+        r2.read_to_end(&mut out2).unwrap();
+        assert_eq!(out2.len(), payload_a.len() + payload_b.len());
+        assert_eq!(&out2[..payload_a.len()], &payload_a[..]);
+        assert_eq!(&out2[payload_a.len()..], &payload_b[..]);
+    }
+
+    #[test]
+    fn parallel_gzip_reader_returns_none_for_standard_gzip() {
+        let payload = vec![b'A'; 5 * 1024 * 1024 + 123];
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), Compression::new(6));
+        enc.write_all(&payload).unwrap();
+        let compressed = enc.finish().unwrap();
+
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(temp.path(), &compressed).unwrap();
+        let mmap = unsafe { Mmap::map(temp.as_file()).unwrap() };
+        assert!(ParallelGzipReader::try_from_mmap(Arc::new(mmap), 4).is_none());
+    }
+
+    #[test]
     fn parallel_bzip2_roundtrips_with_multi_stream_decoder() {
         for size in [0usize, 256, 3 * 1024 * 1024 + 513] {
             let payload: Vec<u8> = (0..size)
@@ -2414,6 +2549,502 @@ fn zstd_decode_worker_loop(
                     Ok((frame_idx, out))
                 }
             });
+        let failed = outcome.is_err();
+        if result_tx.send(outcome).is_err() || failed {
+            cancel.store(true, Ordering::Relaxed);
+            break;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct GzipChunkSpan {
+    offset: usize,
+    comp_len: usize,
+}
+
+struct SharedGzipDecodeQueue {
+    jobs: VecDeque<usize>,
+    closed: bool,
+}
+
+/// Multi-threaded single-member GZIP reader (`FZ` RFC 1952 `FEXTRA` + independent DEFLATE chunks).
+///
+/// Validates RFC 1952 header flags, checks for concatenated multi-member `.gz` trailers/headers
+/// by pre-decoding the final chunk, and falls back (`None`) to `MultiGzDecoder` for any
+/// non-matching or multi-member stream.
+pub(crate) struct ParallelGzipReader {
+    chunks: Arc<Vec<GzipChunkSpan>>,
+    queue: Arc<(Mutex<SharedGzipDecodeQueue>, Condvar)>,
+    cancel: Arc<AtomicBool>,
+    result_rx: mpsc::Receiver<io::Result<(usize, Vec<u8>, Crc32Hasher)>>,
+    workers: Vec<JoinHandle<()>>,
+
+    max_inflight: usize,
+    inflight: usize,
+    next_submit: usize,
+    next_consume: usize,
+    pending_decoded: BTreeMap<usize, (Vec<u8>, Crc32Hasher)>,
+    current_buf: Vec<u8>,
+    current_pos: usize,
+    combined_crc: Crc32Hasher,
+    total_out: u64,
+    expected_crc: u32,
+    expected_isize: u32,
+    trailer_verified: bool,
+    finished: bool,
+}
+
+fn parse_fz_gzip_deflate_start(slice: &[u8]) -> Option<usize> {
+    if slice.len() < GZIP_INDEP_FEXTRA_HEADER.len() + 8 {
+        return None;
+    }
+    if slice[0] != 0x1f || slice[1] != 0x8b || slice[2] != 8 {
+        return None;
+    }
+    let flg = slice[3];
+    // Reject reserved flag bits or streams missing RFC 1952 FEXTRA (0x04).
+    if flg & 0xE0 != 0 || flg & 0x04 == 0 {
+        return None;
+    }
+
+    let mut pos = 10usize;
+    let xlen = u16::from_le_bytes([*slice.get(pos)?, *slice.get(pos + 1)?]) as usize;
+    pos += 2;
+    let extra_end = pos.checked_add(xlen)?;
+    if extra_end > slice.len() {
+        return None;
+    }
+    let mut sub = pos;
+    let mut has_fz_marker = false;
+    while sub.checked_add(4)? <= extra_end {
+        let si1 = slice[sub];
+        let si2 = slice[sub + 1];
+        let slen = u16::from_le_bytes([slice[sub + 2], slice[sub + 3]]) as usize;
+        sub += 4;
+        let sub_end = sub.checked_add(slen)?;
+        if sub_end > extra_end {
+            return None;
+        }
+        if si1 == b'F' && si2 == b'Z' && slen == 2 && slice[sub..sub_end] == [1, 0] {
+            has_fz_marker = true;
+        }
+        sub = sub_end;
+    }
+    if !has_fz_marker || sub != extra_end {
+        return None;
+    }
+    pos = extra_end;
+
+    // Skip optional FNAME (0x08) and FCOMMENT (0x10) NUL-terminated strings.
+    if flg & 0x08 != 0 {
+        let nul = slice.get(pos..)?.iter().position(|&b| b == 0)?;
+        pos = pos.checked_add(nul + 1)?;
+    }
+    if flg & 0x10 != 0 {
+        let nul = slice.get(pos..)?.iter().position(|&b| b == 0)?;
+        pos = pos.checked_add(nul + 1)?;
+    }
+    if flg & 0x02 != 0 {
+        pos = pos.checked_add(2)?;
+    }
+    (pos + 8 <= slice.len()).then_some(pos)
+}
+
+fn contains_gzip_indep_header(haystack: &[u8]) -> bool {
+    const HLEN: usize = GZIP_INDEP_FEXTRA_HEADER.len();
+    if haystack.len() < HLEN {
+        return false;
+    }
+    let mut pos = 0usize;
+    while pos + HLEN <= haystack.len() {
+        // Tail byte of GZIP_INDEP_FEXTRA_HEADER is 0x00, preceded by [b'F', b'Z', 2, 0, 1, 0].
+        // Skip rapidly using the second-to-last byte (0x01) or 'F'/'Z' when possible.
+        if haystack[pos + HLEN - 1] == 0x00
+            && haystack[pos + HLEN - 2] == 0x01
+            && haystack[pos..pos + HLEN] == GZIP_INDEP_FEXTRA_HEADER
+        {
+            return true;
+        }
+        pos += 1;
+    }
+    false
+}
+
+fn decompress_gzip_chunk_bytes(src: &[u8], is_last: bool) -> io::Result<(Vec<u8>, Crc32Hasher)> {
+    let mut decompressor = Decompress::new(false);
+    let mut out = Vec::with_capacity(if is_last {
+        GZIP_CHUNK_BYTES / 2
+    } else {
+        GZIP_CHUNK_BYTES
+    });
+    let mut scratch = vec![0u8; 64 * 1024];
+    let mut in_pos = 0usize;
+    let flush = if is_last {
+        FlushDecompress::Finish
+    } else {
+        FlushDecompress::Sync
+    };
+
+    loop {
+        let before_in = decompressor.total_in();
+        let before_out = decompressor.total_out();
+        let status = decompressor
+            .decompress(&src[in_pos..], &mut scratch, flush)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let consumed = (decompressor.total_in() - before_in) as usize;
+        let produced = (decompressor.total_out() - before_out) as usize;
+        in_pos += consumed;
+        if produced > 0 {
+            out.extend_from_slice(&scratch[..produced]);
+        }
+
+        if is_last {
+            if status == FlateStatus::StreamEnd {
+                break;
+            }
+        } else {
+            if status == FlateStatus::StreamEnd {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Unexpected DEFLATE StreamEnd inside non-final GZIP chunk",
+                ));
+            }
+            if in_pos == src.len() && produced < scratch.len() {
+                break;
+            }
+        }
+
+        if consumed == 0 && produced == 0 {
+            if !is_last && in_pos == src.len() {
+                break;
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Parallel GZIP decompressor stalled",
+            ));
+        }
+    }
+
+    if in_pos != src.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "Parallel GZIP chunk did not consume full compressed span ({in_pos}/{})",
+                src.len()
+            ),
+        ));
+    }
+
+    let mut crc = Crc32Hasher::new();
+    crc.update(&out);
+    Ok((out, crc))
+}
+
+impl ParallelGzipReader {
+    pub(crate) fn try_from_mmap(mmap: Arc<Mmap>, threads: usize) -> Option<Self> {
+        let slice = &mmap[..];
+        let deflate_start = parse_fz_gzip_deflate_start(slice)?;
+        let trailer_start = slice.len().checked_sub(8)?;
+        if deflate_start >= trailer_start {
+            return None;
+        }
+        let deflate_body = &slice[deflate_start..trailer_start];
+        let expected_crc =
+            u32::from_le_bytes(slice[trailer_start..trailer_start + 4].try_into().ok()?);
+        let expected_isize = u32::from_le_bytes(slice[trailer_start + 4..].try_into().ok()?);
+
+        // Guard against concatenated FastZIP `.gz` streams (`cat a.gz b.gz`).
+        if contains_gzip_indep_header(deflate_body) {
+            return None;
+        }
+
+        let mut chunks = Vec::new();
+        let mut chunk_start = 0usize;
+        let mut pos = 0usize;
+        while pos + GZIP_INDEP_MARKER.len() <= deflate_body.len() {
+            let tail_b = deflate_body[pos + 8];
+            if tail_b != 0xFF && tail_b != 0x00 {
+                pos += 9;
+                continue;
+            }
+            if deflate_body[pos..pos + 9] == GZIP_INDEP_MARKER {
+                let chunk_end = pos + 4;
+                let comp_len = chunk_end - chunk_start;
+                if comp_len == 0 || comp_len > GZIP_PAR_MAX_CHUNK_COMP_BYTES {
+                    return None;
+                }
+                chunks.push(GzipChunkSpan {
+                    offset: deflate_start + chunk_start,
+                    comp_len,
+                });
+                chunk_start = pos + 9;
+                pos = chunk_start;
+                continue;
+            }
+            pos += 1;
+        }
+
+        let last_len = deflate_body.len().checked_sub(chunk_start)?;
+        if last_len == 0 || last_len > GZIP_PAR_MAX_CHUNK_COMP_BYTES {
+            return None;
+        }
+        chunks.push(GzipChunkSpan {
+            offset: deflate_start + chunk_start,
+            comp_len: last_len,
+        });
+
+        if chunks.len() < 2 {
+            return None;
+        }
+
+        // Pre-decode ONLY the final chunk to ensure a single valid DEFLATE stream ends cleanly
+        // at the 8-byte GZIP trailer (rejecting e.g. `cat fastzip.gz gnu.gz`).
+        let last_idx = chunks.len() - 1;
+        let last_span = chunks[last_idx];
+        let last_decoded = decompress_gzip_chunk_bytes(
+            &slice[last_span.offset..last_span.offset + last_span.comp_len],
+            true,
+        )
+        .ok()?;
+
+        let non_final_count = chunks.len() - 1;
+        let worker_count = threads.clamp(1, 16).min(non_final_count);
+        let max_inflight =
+            (GZIP_PAR_DECODE_BUDGET_BYTES / GZIP_CHUNK_BYTES).clamp(worker_count, worker_count * 2);
+
+        let chunks = Arc::new(chunks);
+        let queue = Arc::new((
+            Mutex::new(SharedGzipDecodeQueue {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (result_tx, result_rx) = mpsc::channel();
+        let mut workers = Vec::with_capacity(worker_count);
+
+        for _ in 0..worker_count {
+            let mmap = Arc::clone(&mmap);
+            let chunks = Arc::clone(&chunks);
+            let queue = Arc::clone(&queue);
+            let cancel = Arc::clone(&cancel);
+            let result_tx = result_tx.clone();
+            workers.push(thread::spawn(move || {
+                gzip_decode_worker_loop(mmap, chunks, queue, cancel, result_tx);
+            }));
+        }
+
+        let mut pending_decoded = BTreeMap::new();
+        pending_decoded.insert(last_idx, last_decoded);
+
+        let mut reader = Self {
+            chunks,
+            queue,
+            cancel,
+            result_rx,
+            workers,
+            max_inflight,
+            inflight: 0,
+            next_submit: 0,
+            next_consume: 0,
+            pending_decoded,
+            current_buf: Vec::new(),
+            current_pos: 0,
+            combined_crc: Crc32Hasher::new(),
+            total_out: 0,
+            expected_crc,
+            expected_isize,
+            trailer_verified: false,
+            finished: false,
+        };
+        let _ = reader.pump_jobs();
+        Some(reader)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chunk_count(&self) -> usize {
+        self.chunks.len()
+    }
+
+    fn pump_jobs(&mut self) -> io::Result<()> {
+        let non_final_count = self.chunks.len().saturating_sub(1);
+        let mut pushed = 0usize;
+        if self.inflight < self.max_inflight && self.next_submit < non_final_count {
+            let (lock, cvar) = &*self.queue;
+            let mut guard = lock
+                .lock()
+                .map_err(|_| io::Error::other("Parallel GZIP decode queue lock poisoned"))?;
+            while self.inflight < self.max_inflight && self.next_submit < non_final_count {
+                guard.jobs.push_back(self.next_submit);
+                self.next_submit += 1;
+                self.inflight += 1;
+                pushed += 1;
+            }
+            if self.next_submit == non_final_count {
+                guard.closed = true;
+            }
+            if pushed > 0 {
+                cvar.notify_all();
+            }
+        }
+        Ok(())
+    }
+
+    fn shutdown(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        let (lock, cvar) = &*self.queue;
+        if let Ok(mut guard) = lock.lock() {
+            guard.closed = true;
+            cvar.notify_all();
+        }
+        for handle in self.workers.drain(..) {
+            let _ = handle.join();
+        }
+        self.finished = true;
+    }
+
+    fn verify_trailer(&mut self) -> io::Result<()> {
+        if self.trailer_verified {
+            return Ok(());
+        }
+        self.trailer_verified = true;
+        let computed_crc = self.combined_crc.clone().finalize();
+        let computed_isize = (self.total_out & 0xffff_ffff) as u32;
+        if computed_crc != self.expected_crc || computed_isize != self.expected_isize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "GZIP trailer mismatch (CRC {computed_crc:#010x} != {:#010x}, ISIZE {computed_isize} != {})",
+                    self.expected_crc, self.expected_isize
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn fill_current_buf(&mut self) -> io::Result<bool> {
+        self.current_buf.clear();
+        self.current_pos = 0;
+
+        loop {
+            if let Some((buf, chunk_crc)) = self.pending_decoded.remove(&self.next_consume) {
+                self.combined_crc.combine(&chunk_crc);
+                self.total_out = self.total_out.wrapping_add(buf.len() as u64);
+                self.next_consume += 1;
+                self.pump_jobs()?;
+                self.current_buf = buf;
+                return Ok(true);
+            }
+            if self.next_consume >= self.chunks.len() {
+                let verify = self.verify_trailer();
+                self.shutdown();
+                verify?;
+                return Ok(false);
+            }
+
+            while let Ok(res) = self.result_rx.try_recv() {
+                self.inflight = self.inflight.saturating_sub(1);
+                match res {
+                    Ok((idx, buf, crc)) => {
+                        self.pending_decoded.insert(idx, (buf, crc));
+                    }
+                    Err(err) => {
+                        self.shutdown();
+                        return Err(err);
+                    }
+                }
+            }
+            if self.pending_decoded.contains_key(&self.next_consume) {
+                continue;
+            }
+            self.pump_jobs()?;
+
+            let res = self
+                .result_rx
+                .recv()
+                .map_err(|_| io::Error::other("Parallel GZIP decode worker stopped"))?;
+            self.inflight = self.inflight.saturating_sub(1);
+            match res {
+                Ok((idx, buf, crc)) => {
+                    self.pending_decoded.insert(idx, (buf, crc));
+                }
+                Err(err) => {
+                    self.shutdown();
+                    return Err(err);
+                }
+            }
+        }
+    }
+}
+
+impl Read for ParallelGzipReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() || self.finished {
+            return Ok(0);
+        }
+
+        loop {
+            if self.current_pos < self.current_buf.len() {
+                let avail = &self.current_buf[self.current_pos..];
+                let to_copy = avail.len().min(buf.len());
+                buf[..to_copy].copy_from_slice(&avail[..to_copy]);
+                self.current_pos += to_copy;
+                return Ok(to_copy);
+            }
+            if !self.fill_current_buf()? {
+                return Ok(0);
+            }
+        }
+    }
+}
+
+impl Drop for ParallelGzipReader {
+    fn drop(&mut self) {
+        if !self.workers.is_empty() {
+            self.shutdown();
+        }
+    }
+}
+
+fn gzip_decode_worker_loop(
+    mmap: Arc<Mmap>,
+    chunks: Arc<Vec<GzipChunkSpan>>,
+    queue: Arc<(Mutex<SharedGzipDecodeQueue>, Condvar)>,
+    cancel: Arc<AtomicBool>,
+    result_tx: mpsc::Sender<io::Result<(usize, Vec<u8>, Crc32Hasher)>>,
+) {
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+
+        let chunk_idx = {
+            let (lock, cvar) = &*queue;
+            let Ok(mut guard) = lock.lock() else {
+                break;
+            };
+            while guard.jobs.is_empty() && !guard.closed && !cancel.load(Ordering::Relaxed) {
+                guard = match cvar.wait(guard) {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+            }
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            match guard.jobs.pop_front() {
+                Some(idx) => idx,
+                None if guard.closed => break,
+                None => continue,
+            }
+        };
+
+        let span = chunks[chunk_idx];
+        let src = &mmap[span.offset..span.offset + span.comp_len];
+        let outcome =
+            decompress_gzip_chunk_bytes(src, false).map(|(out, crc)| (chunk_idx, out, crc));
         let failed = outcome.is_err();
         if result_tx.send(outcome).is_err() || failed {
             cancel.store(true, Ordering::Relaxed);

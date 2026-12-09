@@ -7,10 +7,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::MultiGzDecoder;
+#[cfg(windows)]
+use std::sync::{Mutex, mpsc};
+#[cfg(windows)]
+use std::thread;
 use zstd::stream::Decoder as ZstdDecoder;
 
 use super::parallel_stream::{
-    ParallelLz4Reader, ParallelZstdReader, open_parallel_bzip2_reader, parallel_decode_threads,
+    ParallelGzipReader, ParallelLz4Reader, ParallelZstdReader, open_parallel_bzip2_reader,
+    parallel_decode_threads,
 };
 use super::split_reader::SplitVolumeReader;
 use super::{
@@ -105,9 +110,7 @@ impl NativeBackend {
             ArchiveFormat::SevenZip => list_7z(path, password),
             ArchiveFormat::Zip => list_zip(path, password, encoding),
             ArchiveFormat::Tar => list_tar(open_archive_input_reader(path)?.0),
-            ArchiveFormat::TarGz => {
-                list_tar(MultiGzDecoder::new(open_archive_input_reader(path)?.0))
-            }
+            ArchiveFormat::TarGz => list_tar(open_parallel_gzip_reader_for_path(path)?.0),
             ArchiveFormat::TarBz2 => list_tar(open_parallel_bzip2_reader(
                 open_archive_input_reader(path)?.0,
             )),
@@ -177,7 +180,7 @@ impl NativeBackend {
                 should_cancel,
             ),
             ArchiveFormat::TarGz => extract_tar(
-                MultiGzDecoder::new(open_archive_input_reader(path)?.0),
+                open_parallel_gzip_reader_for_path(path)?.0,
                 options,
                 plan,
                 progress,
@@ -198,9 +201,9 @@ impl NativeBackend {
                 should_cancel,
             ),
             ArchiveFormat::Gz => {
-                let (reader, logical_path) = open_archive_input_reader(path)?;
+                let (reader, logical_path) = open_parallel_gzip_reader_for_path(path)?;
                 extract_single_file(
-                    MultiGzDecoder::new(reader),
+                    reader,
                     &logical_path,
                     ".gz",
                     options,
@@ -440,6 +443,98 @@ pub(crate) fn open_archive_buffered(path: &Path) -> Result<BufReader<File>> {
         ARCHIVE_IO_BUF_BYTES,
         open_archive(path)?,
     ))
+}
+
+/// Asynchronous file handle closer for Windows extraction write pools.
+///
+/// Closing a freshly written file on Windows synchronously invokes NTFS and
+/// Defender minifilter post-close hooks; offloading `Drop` to a bounded pool of
+/// dedicated closer threads keeps writer threads feeding new files and drains all
+/// pending closes deterministically on `Drop`.
+#[cfg(windows)]
+pub(crate) struct DeferredFileCloser {
+    tx: Option<mpsc::SyncSender<File>>,
+    handles: Vec<thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl DeferredFileCloser {
+    pub(crate) fn new(threads: usize) -> Self {
+        let worker_count = threads.clamp(1, 8);
+        let (tx, rx) = mpsc::sync_channel::<File>(256);
+        let rx = Arc::new(Mutex::new(rx));
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let rx = Arc::clone(&rx);
+            handles.push(thread::spawn(move || {
+                loop {
+                    let file = {
+                        let Ok(guard) = rx.lock() else {
+                            break;
+                        };
+                        match guard.recv() {
+                            Ok(file) => file,
+                            Err(_) => break,
+                        }
+                    };
+                    drop(file);
+                }
+            }));
+        }
+        Self {
+            tx: Some(tx),
+            handles,
+        }
+    }
+
+    pub(crate) fn close(&self, file: File) {
+        if let Some(tx) = self.tx.as_ref()
+            && let Err(mpsc::SendError(file)) = tx.send(file)
+        {
+            drop(file);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for DeferredFileCloser {
+    fn drop(&mut self) {
+        self.tx.take();
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) struct DeferredFileCloser;
+
+#[cfg(not(windows))]
+impl DeferredFileCloser {
+    pub(crate) fn new(_threads: usize) -> Self {
+        Self
+    }
+
+    pub(crate) fn close(&self, file: File) {
+        drop(file);
+    }
+}
+
+pub(crate) fn open_parallel_gzip_reader_for_path(path: &Path) -> Result<(Box<dyn Read>, PathBuf)> {
+    let (reader, logical_path) = open_archive_input_reader(path)?;
+    let threads = parallel_decode_threads();
+    if let ArchiveInputReader::Single(buf_reader) = reader {
+        let file = buf_reader.into_inner();
+        if threads > 1
+            && let Some(mmap) = try_mmap_file(&file)
+            && let Some(par) = ParallelGzipReader::try_from_mmap(Arc::new(mmap), threads)
+        {
+            return Ok((Box::new(par), logical_path));
+        }
+        let reopened = BufReader::with_capacity(ARCHIVE_IO_BUF_BYTES, file);
+        return Ok((Box::new(MultiGzDecoder::new(reopened)), logical_path));
+    }
+    Ok((Box::new(MultiGzDecoder::new(reader)), logical_path))
 }
 
 pub(crate) fn open_parallel_zstd_reader_for_path(path: &Path) -> Result<(Box<dyn Read>, PathBuf)> {

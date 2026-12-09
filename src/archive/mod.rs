@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -41,7 +41,9 @@ use bzip2::write::BzEncoder;
 use crc32fast::Hasher as Crc32Hasher;
 use flate2::Compress as RawDeflateCompressor;
 use flate2::Compression as GzCompression;
+use flate2::Decompress as RawDeflateDecompressor;
 use flate2::FlushCompress;
+use flate2::FlushDecompress;
 use flate2::Status as FlateStatus;
 use flate2::write::GzEncoder;
 use libdeflater::CompressionLvl as WholeBufferDeflateLevel;
@@ -1061,6 +1063,7 @@ where
         .unwrap_or(4);
     let io_threads = (cpu_count / 4).clamp(4, 8);
     let max_queued = io_threads.saturating_mul(4);
+    let closer = Arc::new(native::DeferredFileCloser::new(io_threads));
 
     let queue = Arc::new((
         Mutex::new(TarWriteQueue {
@@ -1087,6 +1090,7 @@ where
             let fw = Arc::clone(&files_written_acc);
             let cancel = Arc::clone(&cancel_flag);
             let err_slot = Arc::clone(&first_error);
+            let closer = Arc::clone(&closer);
             handles.push(scope.spawn(move || {
                 loop {
                     let mut job = {
@@ -1110,15 +1114,16 @@ where
                     };
 
                     if !cancel.load(Ordering::Relaxed) {
-                        let write_res = (|| -> io::Result<()> {
+                        let write_res = (|| -> io::Result<File> {
                             let mut out = File::create(&job.destination)?;
                             native::preallocate_file(&out, job.data.len() as u64);
                             out.write_all(&job.data)?;
-                            Ok(())
+                            Ok(out)
                         })();
 
                         match write_res {
-                            Ok(()) => {
+                            Ok(out) => {
+                                closer.close(out);
                                 if !job.data.is_empty() {
                                     prog.fetch_add(job.data.len() as u64, Ordering::Relaxed);
                                 }
@@ -1375,6 +1380,165 @@ fn map_zip_password_error(
 
 const ZIP_EXTRACT_SIMD_MAX_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
 const ZIP_EXTRACT_PAR_MIN_TOTAL_BYTES: u64 = 256 * 1024;
+const ZIP_CHUNK_INDEX_EXTRA_ID: u16 = 0x5A46;
+const ZIP_BLAZE_CHUNK_INDEX_EXTRA_ID: u16 = 0x7A42;
+const ZIP_CHUNK_INDEX_VERSION: u8 = 1;
+const ZIP_CHUNK_INDEX_MAX_CHUNKS: usize = 16_300;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ZipChunkIndex {
+    pub(crate) chunk_uncompressed_bytes: u32,
+    pub(crate) compressed_sizes: Vec<u32>,
+}
+
+fn encode_zip_chunk_index_extra(index: &ZipChunkIndex) -> Option<Vec<u8>> {
+    if index.chunk_uncompressed_bytes == 0
+        || !(2..=ZIP_CHUNK_INDEX_MAX_CHUNKS).contains(&index.compressed_sizes.len())
+    {
+        return None;
+    }
+    let payload_len = 5usize.checked_add(index.compressed_sizes.len().checked_mul(4)?)?;
+    let payload_len_u16 = u16::try_from(payload_len).ok()?;
+    let mut out = Vec::with_capacity(4 + payload_len);
+    out.extend_from_slice(&ZIP_CHUNK_INDEX_EXTRA_ID.to_le_bytes());
+    out.extend_from_slice(&payload_len_u16.to_le_bytes());
+    out.push(ZIP_CHUNK_INDEX_VERSION);
+    out.extend_from_slice(&index.chunk_uncompressed_bytes.to_le_bytes());
+    for &sz in &index.compressed_sizes {
+        out.extend_from_slice(&sz.to_le_bytes());
+    }
+    Some(out)
+}
+
+pub(crate) fn parse_zip_chunk_index_extra(
+    extra: &[u8],
+    expected_compressed: u64,
+    expected_uncompressed: u64,
+) -> Option<ZipChunkIndex> {
+    if expected_uncompressed == 0 {
+        return None;
+    }
+    let mut pos = 0usize;
+    while pos.checked_add(4)? <= extra.len() {
+        let id = u16::from_le_bytes([extra[pos], extra[pos + 1]]);
+        let len = u16::from_le_bytes([extra[pos + 2], extra[pos + 3]]) as usize;
+        pos += 4;
+        let end = pos.checked_add(len)?;
+        if end > extra.len() {
+            return None;
+        }
+        let body = &extra[pos..end];
+        pos = end;
+
+        if (id == ZIP_CHUNK_INDEX_EXTRA_ID || id == ZIP_BLAZE_CHUNK_INDEX_EXTRA_ID)
+            && body.len() >= 9
+            && (body.len() - 5) % 4 == 0
+            && body[0] == ZIP_CHUNK_INDEX_VERSION
+        {
+            let chunk_uncompressed_bytes = u32::from_le_bytes([body[1], body[2], body[3], body[4]]);
+            if chunk_uncompressed_bytes == 0 {
+                return None;
+            }
+            let chunk_count = (body.len() - 5) / 4;
+            if chunk_count < 2 || chunk_count > ZIP_CHUNK_INDEX_MAX_CHUNKS {
+                return None;
+            }
+            if ceil_div_u64(expected_uncompressed, chunk_uncompressed_bytes as u64)
+                != chunk_count as u64
+            {
+                return None;
+            }
+            let mut compressed_sizes = Vec::with_capacity(chunk_count);
+            let mut total_comp = 0u64;
+            for chunk in body[5..].chunks_exact(4) {
+                let sz = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                total_comp = total_comp.checked_add(sz as u64)?;
+                compressed_sizes.push(sz);
+            }
+            if total_comp != expected_compressed {
+                return None;
+            }
+            return Some(ZipChunkIndex {
+                chunk_uncompressed_bytes,
+                compressed_sizes,
+            });
+        }
+    }
+    None
+}
+
+pub(crate) fn decompress_zip_chunk_raw(
+    compressed: &[u8],
+    out: &mut [u8],
+    is_last: bool,
+) -> Result<()> {
+    let mut decompressor = RawDeflateDecompressor::new(false);
+    let mut in_pos = 0usize;
+    let mut out_pos = 0usize;
+    let flush = if is_last {
+        FlushDecompress::Finish
+    } else {
+        FlushDecompress::Sync
+    };
+
+    loop {
+        let before_in = decompressor.total_in();
+        let before_out = decompressor.total_out();
+        let status = decompressor
+            .decompress(&compressed[in_pos..], &mut out[out_pos..], flush)
+            .map_err(|e| anyhow!("Deflate chunk decompress failed: {e}"))?;
+        let consumed = (decompressor.total_in() - before_in) as usize;
+        let produced = (decompressor.total_out() - before_out) as usize;
+        in_pos += consumed;
+        out_pos += produced;
+
+        if is_last {
+            if status == FlateStatus::StreamEnd {
+                break;
+            }
+        } else {
+            if status == FlateStatus::StreamEnd {
+                bail!("Unexpected early DEFLATE StreamEnd in non-final chunk");
+            }
+            if in_pos == compressed.len() && out_pos == out.len() {
+                break;
+            }
+        }
+
+        if consumed == 0 && produced == 0 {
+            if !is_last && in_pos == compressed.len() && out_pos == out.len() {
+                break;
+            }
+            bail!("Deflate chunk decompress stalled");
+        }
+    }
+
+    if in_pos != compressed.len() || out_pos != out.len() {
+        bail!(
+            "Deflate chunk length mismatch (in {in_pos}/{}, out {out_pos}/{})",
+            compressed.len(),
+            out.len()
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn build_zip_chunk_spans(
+    total_comp_len: usize,
+    sizes: &[u32],
+) -> Option<Vec<(usize, usize)>> {
+    let mut spans = Vec::with_capacity(sizes.len());
+    let mut pos = 0usize;
+    for &sz in sizes {
+        let end = pos.checked_add(sz as usize)?;
+        if end > total_comp_len {
+            return None;
+        }
+        spans.push((pos, end));
+        pos = end;
+    }
+    (pos == total_comp_len).then_some(spans)
+}
 
 pub(crate) fn open_zip_entry_by_index_seek<'a, R: Read + Seek>(
     archive: &'a mut ZipArchive<R>,
@@ -1469,6 +1633,7 @@ struct PreparedZipExtractEntry {
     uncompressed_size: u64,
     crc32: u32,
     atomic_replace: bool,
+    chunk_index: Option<ZipChunkIndex>,
 }
 
 pub(crate) fn extract_zip<F>(
@@ -1642,6 +1807,14 @@ where
             false
         };
 
+        let chunk_index = (!raw.encrypted() && raw.compression() == CompressionMethod::Deflated)
+            .then(|| {
+                raw.extra_data().and_then(|extra| {
+                    parse_zip_chunk_index_extra(extra, raw.compressed_size(), raw.size())
+                })
+            })
+            .flatten();
+
         candidate_files.push(PreparedZipExtractEntry {
             index,
             destination,
@@ -1652,6 +1825,7 @@ where
             uncompressed_size: raw.size(),
             crc32: raw.crc32(),
             atomic_replace,
+            chunk_index,
         });
     }
 
@@ -1763,6 +1937,7 @@ where
             .map(|n| n.get())
             .unwrap_or(4);
         let io_threads = (cpu_count / 4).clamp(4, 8);
+        let closer = use_write_pool.then(|| Arc::new(native::DeferredFileCloser::new(io_threads)));
         let write_queue = Arc::new((
             Mutex::new(ZipWriteQueue {
                 jobs: VecDeque::new(),
@@ -1783,12 +1958,16 @@ where
         let worker_result: Result<()> = std::thread::scope(|scope| {
             let mut io_handles = Vec::new();
             if use_write_pool {
+                let closer = closer
+                    .as_ref()
+                    .expect("closer must exist when write pool is enabled");
                 for _ in 0..io_threads {
                     let q = Arc::clone(&write_queue);
                     let recycle = Arc::clone(&recycle_pool);
                     let cancel_ref = &cancel_flag;
                     let prog_ref = &progress_acc;
                     let err_slot = Arc::clone(&io_error);
+                    let closer = Arc::clone(closer);
                     io_handles.push(scope.spawn(move || {
                         loop {
                             let mut job = {
@@ -1812,14 +1991,15 @@ where
                             };
 
                             if !cancel_ref.load(Ordering::Relaxed) {
-                                let res = (|| -> io::Result<()> {
+                                let res = (|| -> io::Result<File> {
                                     let mut out = File::create(&job.destination)?;
                                     native::preallocate_file(&out, job.data.len() as u64);
                                     out.write_all(&job.data)?;
-                                    Ok(())
+                                    Ok(out)
                                 })();
                                 match res {
-                                    Ok(()) => {
+                                    Ok(out) => {
+                                        closer.close(out);
                                         if !job.data.is_empty() {
                                             prog_ref.fetch_add(
                                                 job.data.len() as u64,
@@ -1973,6 +2153,122 @@ where
     thread_local! {
         static EXTRACT_ZIP_TLS: RefCell<(WholeBufferDeflateDecompressor, Vec<u8>)> =
             RefCell::new((WholeBufferDeflateDecompressor::new(), Vec::new()));
+    }
+
+    if !entry.encrypted
+        && entry.method == CompressionMethod::Deflated
+        && let Some(chunk_index) = entry.chunk_index.as_ref()
+        && let Ok(target_len) = usize::try_from(entry.uncompressed_size)
+        && target_len > 0
+    {
+        let start = entry.data_start as usize;
+        let end = start
+            .checked_add(entry.compressed_size as usize)
+            .ok_or_else(|| anyhow!("ZIP entry offset overflow"))?;
+        let slice = mmap
+            .get(start..end)
+            .ok_or_else(|| anyhow!("ZIP entry data extends beyond archive EOF"))?;
+
+        if let Some(spans) = build_zip_chunk_spans(slice.len(), &chunk_index.compressed_sizes) {
+            let chunk_uncomp = chunk_index.chunk_uncompressed_bytes as usize;
+            let last_idx = spans.len() - 1;
+            if !entry.atomic_replace && !options.scan_files {
+                if let Ok(out_file) = OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(&entry.destination)
+                {
+                    if out_file.set_len(entry.uncompressed_size).is_ok() {
+                        // Safety: newly created exclusive file pre-sized to `entry.uncompressed_size`
+                        // and decoded into disjoint mutable chunk slices; both `mmap_mut` and
+                        // `out_file` are dropped before cleanup or return.
+                        if let Ok(mut mmap_mut) = unsafe { memmap2::MmapMut::map_mut(&out_file) } {
+                            let chunk_res: Result<u32> = mmap_mut[..target_len]
+                                .par_chunks_mut(chunk_uncomp)
+                                .enumerate()
+                                .map(|(idx, out_chunk)| {
+                                    let (cs, ce) = spans[idx];
+                                    decompress_zip_chunk_raw(
+                                        &slice[cs..ce],
+                                        out_chunk,
+                                        idx == last_idx,
+                                    )?;
+                                    let mut crc = Crc32Hasher::new();
+                                    crc.update(out_chunk);
+                                    Ok(crc)
+                                })
+                                .collect::<Result<Vec<Crc32Hasher>>>()
+                                .map(|crcs| {
+                                    let mut acc = Crc32Hasher::new();
+                                    for crc in crcs {
+                                        acc.combine(&crc);
+                                    }
+                                    acc.finalize()
+                                });
+                            drop(mmap_mut);
+                            drop(out_file);
+                            if let Ok(computed_crc) = chunk_res
+                                && computed_crc == entry.crc32
+                            {
+                                if should_cancel() {
+                                    let _ = fs::remove_file(&entry.destination);
+                                    bail!("Operation canceled");
+                                }
+                                progress(entry.uncompressed_size);
+                                return Ok(());
+                            }
+                            let _ = fs::remove_file(&entry.destination);
+                        } else {
+                            drop(out_file);
+                            let _ = fs::remove_file(&entry.destination);
+                        }
+                    } else {
+                        drop(out_file);
+                        let _ = fs::remove_file(&entry.destination);
+                    }
+                }
+            } else if entry.uncompressed_size <= ZIP_EXTRACT_SIMD_MAX_ENTRY_BYTES {
+                let mut out_vec = vec![0u8; target_len];
+                let chunk_res: Result<u32> = out_vec
+                    .par_chunks_mut(chunk_uncomp)
+                    .enumerate()
+                    .map(|(idx, out_chunk)| {
+                        let (cs, ce) = spans[idx];
+                        decompress_zip_chunk_raw(&slice[cs..ce], out_chunk, idx == last_idx)?;
+                        let mut crc = Crc32Hasher::new();
+                        crc.update(out_chunk);
+                        Ok(crc)
+                    })
+                    .collect::<Result<Vec<Crc32Hasher>>>()
+                    .map(|crcs| {
+                        let mut acc = Crc32Hasher::new();
+                        for crc in crcs {
+                            acc.combine(&crc);
+                        }
+                        acc.finalize()
+                    });
+                if let Ok(computed_crc) = chunk_res
+                    && computed_crc == entry.crc32
+                {
+                    let file_name = entry
+                        .destination
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("unknown");
+                    amsi_scan_data(file_name, &out_vec, options)?;
+                    write_extracted_bytes_to_path(
+                        &entry.destination,
+                        &out_vec,
+                        entry.atomic_replace,
+                        progress,
+                        should_cancel,
+                    )?;
+                    return Ok(());
+                }
+            }
+        }
     }
 
     if !entry.encrypted
@@ -2538,6 +2834,7 @@ where
 
     archive_reader.set_thread_count(cpu_count.clamp(1, 16) as u32);
     archive_reader.set_adaptive_lzma2(true);
+    let closer = Arc::new(native::DeferredFileCloser::new(io_threads));
 
     let scope_res = std::thread::scope(|scope| -> Result<()> {
         let mut handles = Vec::with_capacity(io_threads);
@@ -2548,6 +2845,7 @@ where
             let fw = Arc::clone(&files_written_acc);
             let cancel = Arc::clone(&cancel_flag);
             let err_slot = Arc::clone(&first_error);
+            let closer = Arc::clone(&closer);
             handles.push(scope.spawn(move || {
                 loop {
                     let mut job = {
@@ -2571,15 +2869,16 @@ where
                     };
 
                     if !cancel.load(Ordering::Relaxed) {
-                        let write_res = (|| -> io::Result<()> {
+                        let write_res = (|| -> io::Result<File> {
                             let mut out = File::create(&job.destination)?;
                             native::preallocate_file(&out, job.data.len() as u64);
                             out.write_all(&job.data)?;
-                            Ok(())
+                            Ok(out)
                         })();
 
                         match write_res {
-                            Ok(()) => {
+                            Ok(out) => {
+                                closer.close(out);
                                 if !job.data.is_empty() {
                                     prog.fetch_add(job.data.len() as u64, Ordering::Relaxed);
                                 }
@@ -3130,12 +3429,14 @@ struct ManualZipCentralDirectoryEntry {
     uncompressed_size: u64,
     local_header_offset: u64,
     external_attributes: u32,
+    chunk_index: Option<ZipChunkIndex>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ParallelDeflateEntryOutput {
     crc32: u32,
     compressed_size: u64,
+    chunk_index: Option<ZipChunkIndex>,
 }
 
 #[derive(Debug)]
@@ -5176,6 +5477,7 @@ where
             uncompressed_size: 0,
             local_header_offset,
             external_attributes: (ZIP_DIRECTORY_UNIX_MODE << 16) | ZIP_DIRECTORY_DOS_ATTRIBUTE,
+            chunk_index: None,
         });
     }
 
@@ -5387,6 +5689,7 @@ where
             uncompressed_size: 0,
             local_header_offset,
             external_attributes: (ZIP_DIRECTORY_UNIX_MODE << 16) | ZIP_DIRECTORY_DOS_ATTRIBUTE,
+            chunk_index: None,
         });
         report.directories_added += 1;
     }
@@ -5559,6 +5862,7 @@ where
         uncompressed_size: entry.uncompressed_size,
         local_header_offset,
         external_attributes: entry.external_attributes,
+        chunk_index: None,
     });
     Ok(())
 }
@@ -5814,6 +6118,7 @@ where
             uncompressed_size: 0,
             local_header_offset,
             external_attributes: (ZIP_DIRECTORY_UNIX_MODE << 16) | ZIP_DIRECTORY_DOS_ATTRIBUTE,
+            chunk_index: None,
         });
     }
 
@@ -5857,6 +6162,7 @@ where
         uncompressed_size: file.input_len,
         local_header_offset: file_local_header_offset,
         external_attributes: ZIP_REGULAR_FILE_UNIX_MODE << 16,
+        chunk_index: file_output.chunk_index,
     });
     write_manual_zip_central_directory_and_end(&mut output, &central_directory_entries)?;
     output
@@ -5889,6 +6195,16 @@ where
     F: FnMut(u64),
 {
     let chunk_specs = parallel_deflate_chunk_specs(file.input_len, options.thread_count.max(1));
+    let uniform_chunk_size = chunk_specs.first().map(|s| s.input_len).unwrap_or(0);
+    let independent_chunks = matches!(
+        options.level,
+        CompressionLevel::Fastest | CompressionLevel::Fast | CompressionLevel::Normal
+    ) && (2..=ZIP_CHUNK_INDEX_MAX_CHUNKS).contains(&chunk_specs.len())
+        && uniform_chunk_size > 0
+        && u32::try_from(uniform_chunk_size).is_ok()
+        && chunk_specs[..chunk_specs.len() - 1]
+            .iter()
+            .all(|s| s.input_len == uniform_chunk_size);
     let shared_specs = Arc::new(Mutex::new(VecDeque::from(chunk_specs.clone())));
     let (message_tx, message_rx) = mpsc::channel();
     let worker_count = (options.thread_count.max(1) as usize).min(chunk_specs.len().max(1));
@@ -5908,6 +6224,7 @@ where
         let cancel_requested = Arc::clone(cancel_requested);
         let message_tx = message_tx.clone();
         let level = options.level;
+        let use_dictionary = !independent_chunks;
         worker_handles.push(Some(thread::spawn(move || -> Result<()> {
             if let Some(mmap) = mmap_worker {
                 let mut compressor = create_zip_deflate_compressor(level);
@@ -5928,9 +6245,13 @@ where
 
                     let start = spec.offset as usize;
                     let end = start + spec.input_len as usize;
-                    let dict_start =
-                        start.saturating_sub(ZIP_PARALLEL_DEFLATE_WINDOW_BYTES as usize);
-                    let dict_opt = (dict_start < start).then_some(&mmap[dict_start..start]);
+                    let dict_opt = if use_dictionary {
+                        let dict_start =
+                            start.saturating_sub(ZIP_PARALLEL_DEFLATE_WINDOW_BYTES as usize);
+                        (dict_start < start).then_some(&mmap[dict_start..start])
+                    } else {
+                        None
+                    };
                     let chunk_slice = &mmap[start..end];
 
                     let result = (|| -> Result<ParallelDeflateChunkOutput> {
@@ -5992,6 +6313,7 @@ where
                 let result = compress_parallel_deflate_chunk_reused(
                     &source_path,
                     spec,
+                    use_dictionary,
                     Arc::clone(&cancel_requested),
                     &message_tx,
                     &mut tls,
@@ -6013,6 +6335,7 @@ where
     let mut expected_index = 0usize;
     let mut compressed_size = 0u64;
     let mut combined_crc: Option<Crc32Hasher> = None;
+    let mut chunk_comp_sizes = independent_chunks.then(|| Vec::with_capacity(chunk_specs.len()));
     let mut remaining_workers = worker_handles.len();
     let mut first_error = None;
 
@@ -6030,6 +6353,7 @@ where
                     &mut expected_index,
                     &mut combined_crc,
                     &mut compressed_size,
+                    &mut chunk_comp_sizes,
                     output,
                     &mut first_error,
                     cancel_requested,
@@ -6078,6 +6402,7 @@ where
                     &mut expected_index,
                     &mut combined_crc,
                     &mut compressed_size,
+                    &mut chunk_comp_sizes,
                     output,
                     &mut first_error,
                     cancel_requested,
@@ -6099,19 +6424,30 @@ where
     let crc32 = combined_crc
         .ok_or_else(|| anyhow!("Parallel deflate CRC was not computed"))?
         .finalize();
+    let chunk_index = chunk_comp_sizes
+        .zip(u32::try_from(uniform_chunk_size).ok())
+        .and_then(|(sizes, chunk_uncompressed_bytes)| {
+            (sizes.len() == chunk_specs.len()).then_some(ZipChunkIndex {
+                chunk_uncompressed_bytes,
+                compressed_sizes: sizes,
+            })
+        });
 
     Ok(ParallelDeflateEntryOutput {
         crc32,
         compressed_size,
+        chunk_index,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_parallel_deflate_chunk_result<W>(
     result: Result<ParallelDeflateChunkOutput>,
     pending_outputs: &mut BTreeMap<usize, ParallelDeflateChunkOutput>,
     expected_index: &mut usize,
     combined_crc: &mut Option<Crc32Hasher>,
     compressed_size: &mut u64,
+    chunk_comp_sizes: &mut Option<Vec<u32>>,
     output: &mut W,
     first_error: &mut Option<anyhow::Error>,
     cancel_requested: &Arc<AtomicBool>,
@@ -6128,6 +6464,7 @@ where
                 expected_index,
                 combined_crc,
                 compressed_size,
+                chunk_comp_sizes,
             )?;
         }
         Err(error) => {
@@ -6147,12 +6484,20 @@ fn flush_parallel_deflate_outputs<W>(
     expected_index: &mut usize,
     combined_crc: &mut Option<Crc32Hasher>,
     compressed_size: &mut u64,
+    chunk_comp_sizes: &mut Option<Vec<u32>>,
 ) -> Result<()>
 where
     W: Write,
 {
     while let Some(chunk) = pending_outputs.remove(expected_index) {
         output.write_all(&chunk.compressed)?;
+        if let Some(sizes) = chunk_comp_sizes.as_mut() {
+            if let Ok(sz) = u32::try_from(chunk.compressed.len()) {
+                sizes.push(sz);
+            } else {
+                *chunk_comp_sizes = None;
+            }
+        }
         *compressed_size = compressed_size
             .checked_add(chunk.compressed.len() as u64)
             .ok_or_else(|| anyhow!("Parallel ZIP compressed size overflow"))?;
@@ -6169,6 +6514,7 @@ where
 fn compress_parallel_deflate_chunk_reused(
     source_path: &Path,
     spec: ParallelDeflateChunkSpec,
+    use_dictionary: bool,
     cancel_requested: Arc<AtomicBool>,
     message_tx: &mpsc::Sender<ParallelDeflateWorkerMessage>,
     tls: &mut ParallelDeflateScratch,
@@ -6177,7 +6523,11 @@ fn compress_parallel_deflate_chunk_reused(
         bail!("Operation canceled");
     }
 
-    let dictionary_len = spec.offset.min(ZIP_PARALLEL_DEFLATE_WINDOW_BYTES) as usize;
+    let dictionary_len = if use_dictionary {
+        spec.offset.min(ZIP_PARALLEL_DEFLATE_WINDOW_BYTES) as usize
+    } else {
+        0
+    };
     if dictionary_len > 0 {
         tls.input_file
             .seek(SeekFrom::Start(spec.offset - dictionary_len as u64))?;
@@ -6617,6 +6967,7 @@ where
         uncompressed_size,
         local_header_offset,
         ZIP_REGULAR_FILE_UNIX_MODE << 16,
+        &[],
     )?;
     let central_directory_size = output
         .stream_position()?
@@ -6646,6 +6997,11 @@ where
     let mut requires_zip64 = false;
 
     for entry in entries {
+        let extra_tail = entry
+            .chunk_index
+            .as_ref()
+            .and_then(encode_zip_chunk_index_extra)
+            .unwrap_or_default();
         write_single_entry_zip_central_directory_entry(
             output,
             &entry.header_layout,
@@ -6655,6 +7011,7 @@ where
             entry.uncompressed_size,
             entry.local_header_offset,
             entry.external_attributes,
+            &extra_tail,
         )?;
         version_needed = version_needed.max(entry.header_layout.version_needed);
         version_made_by = version_made_by.max(entry.header_layout.version_made_by);
@@ -6755,6 +7112,7 @@ where
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_single_entry_zip_central_directory_entry<W: Write>(
     output: &mut W,
     layout: &SingleEntryZipHeaderLayout,
@@ -6764,16 +7122,24 @@ fn write_single_entry_zip_central_directory_entry<W: Write>(
     uncompressed_size: u64,
     local_header_offset: u64,
     external_attributes: u32,
+    extra_tail: &[u8],
 ) -> Result<()> {
     let use_zip64_sizes = layout.use_zip64;
     let use_zip64_offset = local_header_offset > ZIP64_U32_MAX;
     let zip64_extra_bytes =
         (if use_zip64_sizes { 16 } else { 0 }) + (if use_zip64_offset { 8 } else { 0 });
-    let central_extra_len = if zip64_extra_bytes > 0 {
+    let zip64_total = if zip64_extra_bytes > 0 {
         4u16.checked_add(zip64_extra_bytes)
             .ok_or_else(|| anyhow!("ZIP central directory extra field length overflow"))?
     } else {
         0u16
+    };
+    let (emit_extra_tail, central_extra_len) = match u16::try_from(extra_tail.len())
+        .ok()
+        .and_then(|tail_len| zip64_total.checked_add(tail_len))
+    {
+        Some(total) => (true, total),
+        None => (false, zip64_total),
     };
 
     write_u32(output, ZIP_CENTRAL_DIRECTORY_HEADER_SIGNATURE)?;
@@ -6828,6 +7194,9 @@ fn write_single_entry_zip_central_directory_entry<W: Write>(
         if use_zip64_offset {
             write_u64(output, local_header_offset)?;
         }
+    }
+    if emit_extra_tail && !extra_tail.is_empty() {
+        output.write_all(extra_tail)?;
     }
     Ok(())
 }
@@ -8054,5 +8423,132 @@ mod tests {
         assert!(excluded.contains(&proj.join("node_modules")));
         assert!(excluded.contains(&proj.join("debug.tmp")));
         assert!(!excluded.contains(&proj.join("src/app.ts")));
+    }
+
+    #[test]
+    fn zip_chunk_index_extra_roundtrip_and_blaze_compat() {
+        let index = ZipChunkIndex {
+            chunk_uncompressed_bytes: 1_048_576,
+            compressed_sizes: vec![120_000, 118_500, 95_000],
+        };
+        let encoded = encode_zip_chunk_index_extra(&index).expect("chunk index should encode");
+        assert_eq!(&encoded[..2], &ZIP_CHUNK_INDEX_EXTRA_ID.to_le_bytes());
+
+        let expected_comp: u64 = index.compressed_sizes.iter().map(|&s| s as u64).sum();
+        let expected_uncomp: u64 = 2 * 1_048_576 + 500_000;
+        assert_eq!(
+            parse_zip_chunk_index_extra(&encoded, expected_comp, expected_uncomp),
+            Some(index.clone())
+        );
+
+        // Compatibility with blazezip 0x7A42 extra field ID.
+        let mut blaze_encoded = encoded.clone();
+        blaze_encoded[..2].copy_from_slice(&ZIP_BLAZE_CHUNK_INDEX_EXTRA_ID.to_le_bytes());
+        assert_eq!(
+            parse_zip_chunk_index_extra(&blaze_encoded, expected_comp, expected_uncomp),
+            Some(index)
+        );
+
+        // Reject mismatched compressed or uncompressed sizes, and truncated bodies.
+        assert!(
+            parse_zip_chunk_index_extra(&encoded, expected_comp + 1, expected_uncomp).is_none()
+        );
+        assert!(parse_zip_chunk_index_extra(&encoded, expected_comp, 1_048_576).is_none());
+        assert!(
+            parse_zip_chunk_index_extra(
+                &encoded[..encoded.len() - 1],
+                expected_comp,
+                expected_uncomp
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn parallel_single_file_zip_writes_chunk_index_and_extracts_parallel() {
+        let dir = tempdir().unwrap();
+        let input_path = dir.path().join("big_payload.log");
+        let payload: Vec<u8> = (0..(9 * 1024 * 1024 + 321))
+            .map(|i| b"2026-12-09T03:00:00Z fastzip-parallel-zip-chunk-index-test\n"[i % 59])
+            .collect();
+        fs::write(&input_path, &payload).unwrap();
+
+        let normal_zip = dir.path().join("normal.zip");
+        let opts = CompressionOptions {
+            format: CompressionFormat::Zip,
+            level: CompressionLevel::Normal,
+            thread_count: 4,
+            ..CompressionOptions::default()
+        };
+        create_archive_from_sources(
+            std::slice::from_ref(&input_path),
+            &[],
+            &normal_zip,
+            opts,
+            &mut |_| {},
+            &mut || false,
+        )
+        .unwrap();
+
+        let file = File::open(&normal_zip).unwrap();
+        let mut archive = ZipArchive::new(BufReader::new(file)).unwrap();
+        assert_eq!(archive.len(), 1);
+        let raw = archive.by_index_raw(0).unwrap();
+        let extra = raw
+            .extra_data()
+            .expect("Normal single-file parallel ZIP should embed chunk index extra field");
+        assert!(
+            parse_zip_chunk_index_extra(extra, raw.compressed_size(), raw.size()).is_some(),
+            "0x5A46 chunk index should validate against entry sizes"
+        );
+        drop(raw);
+        drop(archive);
+
+        let out_dir = dir.path().join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+        let ext_opts = ExtractOptions {
+            output_dir: out_dir.clone(),
+            overwrite_mode: OverwriteMode::Overwrite,
+            ..ExtractOptions::default()
+        };
+        extract_zip(
+            &normal_zip,
+            &ext_opts,
+            &ExtractPathPlan::default(),
+            &mut |_| {},
+            &mut || false,
+        )
+        .unwrap();
+        assert_eq!(fs::read(out_dir.join("big_payload.log")).unwrap(), payload);
+
+        let report = super::test::test_archive(&normal_zip, None).unwrap();
+        assert!(report.is_healthy());
+        assert_eq!(report.bytes_read, payload.len() as u64);
+
+        // Maximum/Ultra keeps 32 KiB cross-chunk preset dictionary and omits chunk index.
+        let max_zip = dir.path().join("maximum.zip");
+        let max_opts = CompressionOptions {
+            format: CompressionFormat::Zip,
+            level: CompressionLevel::Maximum,
+            thread_count: 4,
+            ..CompressionOptions::default()
+        };
+        create_archive_from_sources(
+            &[input_path],
+            &[],
+            &max_zip,
+            max_opts,
+            &mut |_| {},
+            &mut || false,
+        )
+        .unwrap();
+        let max_file = File::open(&max_zip).unwrap();
+        let mut max_archive = ZipArchive::new(BufReader::new(max_file)).unwrap();
+        let max_raw = max_archive.by_index_raw(0).unwrap();
+        let has_chunk_index = max_raw
+            .extra_data()
+            .and_then(|e| parse_zip_chunk_index_extra(e, max_raw.compressed_size(), max_raw.size()))
+            .is_some();
+        assert!(!has_chunk_index);
     }
 }

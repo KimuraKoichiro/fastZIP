@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, anyhow, bail};
-use flate2::read::MultiGzDecoder;
 use libdeflater::Decompressor as WholeBufferDeflateDecompressor;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -14,12 +13,16 @@ use zip::{CompressionMethod, ZipArchive};
 
 use super::native::{
     ARCHIVE_IO_BUF_BYTES, ArchiveInputReader, open_archive_input_reader,
-    open_parallel_xz_reader_for_path, open_parallel_zstd_reader_for_path,
+    open_parallel_gzip_reader_for_path, open_parallel_xz_reader_for_path,
+    open_parallel_zstd_reader_for_path,
 };
 use super::parallel_stream::{
     ParallelLz4Reader, open_parallel_bzip2_reader, parallel_decode_threads,
 };
-use super::{ArchiveFormat, rar::RarBackend, try_mmap_file};
+use super::{
+    ArchiveFormat, ZipChunkIndex, build_zip_chunk_spans, decompress_zip_chunk_raw,
+    parse_zip_chunk_index_extra, rar::RarBackend, try_mmap_file,
+};
 
 const ZIP_TEST_SIMD_MAX_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
 const ZIP_TEST_PARALLEL_MIN_BYTES: u64 = 16 * 1024 * 1024;
@@ -48,7 +51,7 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
             open_archive_input_reader(path).map(|(r, _)| r)
         }),
         ArchiveFormat::TarGz => {
-            let reader = MultiGzDecoder::new(open_archive_input_reader(path)?.0);
+            let reader = open_parallel_gzip_reader_for_path(path)?.0;
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::TarBz2 => {
@@ -71,7 +74,7 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
             test_tar(path, &format, started, || Ok(reader))
         }
         ArchiveFormat::Gz => test_stream(path, &format, started, || {
-            Ok(MultiGzDecoder::new(open_archive_input_reader(path)?.0))
+            open_parallel_gzip_reader_for_path(path).map(|(r, _)| r)
         }),
         ArchiveFormat::Bz2 => test_stream(path, &format, started, || {
             Ok(open_parallel_bzip2_reader(
@@ -104,6 +107,7 @@ struct PreparedZipTestEntry {
     compressed_size: u64,
     uncompressed_size: u64,
     crc32: u32,
+    chunk_index: Option<ZipChunkIndex>,
 }
 
 fn test_zip(
@@ -185,6 +189,13 @@ fn test_zip_parallel_mmap(
         }
         let uncompressed_size = raw.size();
         total_uncompressed = total_uncompressed.saturating_add(uncompressed_size);
+        let chunk_index = (!raw.encrypted() && raw.compression() == CompressionMethod::Deflated)
+            .then(|| {
+                raw.extra_data().and_then(|extra| {
+                    parse_zip_chunk_index_extra(extra, raw.compressed_size(), uncompressed_size)
+                })
+            })
+            .flatten();
         entries.push(PreparedZipTestEntry {
             index,
             encrypted: raw.encrypted(),
@@ -193,6 +204,7 @@ fn test_zip_parallel_mmap(
             compressed_size: raw.compressed_size(),
             uncompressed_size,
             crc32: raw.crc32(),
+            chunk_index,
         });
     }
 
@@ -259,6 +271,71 @@ fn test_single_mmap_zip_entry<'a>(
                 Vec::new(),
                 Vec::new(),
             ));
+    }
+
+    if !entry.encrypted
+        && entry.method == CompressionMethod::Deflated
+        && entry.uncompressed_size > 0
+        && let Some(chunk_index) = entry.chunk_index.as_ref()
+    {
+        let start = entry.data_start as usize;
+        let end = start
+            .checked_add(entry.compressed_size as usize)
+            .ok_or_else(|| (entry.index, "entry offset overflow".to_string()))?;
+        let slice = mmap.get(start..end).ok_or_else(|| {
+            (
+                entry.index,
+                "ZIP data extends beyond archive EOF".to_string(),
+            )
+        })?;
+        if let Some(spans) = build_zip_chunk_spans(slice.len(), &chunk_index.compressed_sizes)
+            && let Ok(chunk_uncomp) = usize::try_from(chunk_index.chunk_uncompressed_bytes)
+        {
+            let chunk_count = spans.len();
+            let last_idx = chunk_count - 1;
+            let last_uncomp_u64 = entry
+                .uncompressed_size
+                .saturating_sub((last_idx as u64).saturating_mul(chunk_uncomp as u64));
+            if let Ok(last_uncomp) = usize::try_from(last_uncomp_u64)
+                && last_uncomp > 0
+                && last_uncomp <= chunk_uncomp
+            {
+                let crc_res = (0..chunk_count)
+                    .into_par_iter()
+                    .map_init(
+                        || vec![0u8; chunk_uncomp],
+                        |scratch, idx| -> Result<crc32fast::Hasher> {
+                            let (cs, ce) = spans[idx];
+                            let u_len = if idx == last_idx {
+                                last_uncomp
+                            } else {
+                                chunk_uncomp
+                            };
+                            decompress_zip_chunk_raw(
+                                &slice[cs..ce],
+                                &mut scratch[..u_len],
+                                idx == last_idx,
+                            )?;
+                            let mut crc = crc32fast::Hasher::new();
+                            crc.update(&scratch[..u_len]);
+                            Ok(crc)
+                        },
+                    )
+                    .collect::<Result<Vec<crc32fast::Hasher>>>()
+                    .map(|crcs| {
+                        let mut acc = crc32fast::Hasher::new();
+                        for crc in crcs {
+                            acc.combine(&crc);
+                        }
+                        acc.finalize()
+                    });
+                if let Ok(computed_crc) = crc_res
+                    && computed_crc == entry.crc32
+                {
+                    return Ok(entry.uncompressed_size);
+                }
+            }
+        }
     }
 
     if !entry.encrypted
