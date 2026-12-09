@@ -15,15 +15,17 @@ use zstd::stream::Decoder as ZstdDecoder;
 
 use super::parallel_stream::{
     ParallelGzipReader, ParallelLz4Reader, ParallelZstdReader, open_parallel_bzip2_reader,
-    parallel_decode_threads,
+    parallel_decode_threads, try_extract_gzip_mmap_parallel, try_extract_lz4_mmap_parallel,
+    try_extract_zstd_mmap_parallel,
 };
 use super::split_reader::SplitVolumeReader;
 use super::{
     ArchiveEntry, ArchiveFormat, BackendKind, BackendStatus, CompressionOptions, CompressionReport,
-    ExtractOptions, ExtractPathPlan, ExtractionReport, FilenameEncoding,
+    ExtractOptions, ExtractPathPlan, ExtractionReport, FilenameEncoding, OverwriteMode,
     collect_existing_split_volume_paths, create_archive_from_sources, extract_7z,
     extract_single_file, extract_tar, extract_zip, iso, list_7z, list_single_file, list_tar,
-    list_zip, split_volume_base_path, try_mmap_file, wim,
+    list_zip, prepare_output_file, resolve_output_path, single_file_output_name,
+    split_volume_base_path, try_mmap_file, wim,
 };
 
 pub(crate) const ARCHIVE_IO_BUF_BYTES: usize = 512 * 1024;
@@ -201,6 +203,17 @@ impl NativeBackend {
                 should_cancel,
             ),
             ArchiveFormat::Gz => {
+                if let Some(report) = try_extract_single_file_mmap(
+                    path,
+                    ".gz",
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                    |mmap, dest, cancel| try_extract_gzip_mmap_parallel(mmap, dest, cancel),
+                )? {
+                    return Ok(report);
+                }
                 let (reader, logical_path) = open_parallel_gzip_reader_for_path(path)?;
                 extract_single_file(
                     reader,
@@ -237,6 +250,17 @@ impl NativeBackend {
                 )
             }
             ArchiveFormat::Zst => {
+                if let Some(report) = try_extract_single_file_mmap(
+                    path,
+                    ".zst",
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                    |mmap, dest, cancel| try_extract_zstd_mmap_parallel(mmap, dest, cancel),
+                )? {
+                    return Ok(report);
+                }
                 let (reader, logical_path) = open_parallel_zstd_reader_for_path(path)?;
                 extract_single_file(
                     reader,
@@ -249,6 +273,17 @@ impl NativeBackend {
                 )
             }
             ArchiveFormat::Lz4 => {
+                if let Some(report) = try_extract_single_file_mmap(
+                    path,
+                    ".lz4",
+                    options,
+                    plan,
+                    progress,
+                    should_cancel,
+                    |mmap, dest, cancel| try_extract_lz4_mmap_parallel(mmap, dest, cancel),
+                )? {
+                    return Ok(report);
+                }
                 let (reader, logical_path) = open_archive_input_reader(path)?;
                 extract_single_file(
                     ParallelLz4Reader::new(reader, parallel_decode_threads()),
@@ -517,6 +552,60 @@ impl DeferredFileCloser {
 
     pub(crate) fn close(&self, file: File) {
         drop(file);
+    }
+}
+
+fn try_extract_single_file_mmap<F, C, E>(
+    path: &Path,
+    suffix: &str,
+    options: &ExtractOptions,
+    plan: &ExtractPathPlan,
+    progress: &mut F,
+    should_cancel: &mut C,
+    mut extractor: E,
+) -> Result<Option<ExtractionReport>>
+where
+    F: FnMut(u64),
+    C: FnMut() -> bool,
+    E: FnMut(&[u8], &Path, &mut C) -> Option<io::Result<u64>>,
+{
+    if options.scan_files || parallel_decode_threads() <= 1 {
+        return Ok(None);
+    }
+
+    let (input_reader, logical_path) = open_archive_input_reader(path)?;
+    let ArchiveInputReader::Single(buf_reader) = input_reader else {
+        return Ok(None);
+    };
+    let file = buf_reader.into_inner();
+    let Some(mmap) = try_mmap_file(&file) else {
+        return Ok(None);
+    };
+
+    let output_name = single_file_output_name(&logical_path, suffix)?;
+    let relative = PathBuf::from(output_name);
+    let mut report = ExtractionReport::new(options.output_dir.clone());
+    if plan.should_skip(&relative) {
+        return Ok(Some(report));
+    }
+    let destination = resolve_output_path(&relative, options, plan)?;
+    if !prepare_output_file(&destination, options.overwrite_mode, &mut report)? {
+        return Ok(Some(report));
+    }
+    if matches!(options.overwrite_mode, OverwriteMode::Overwrite) && destination.exists() {
+        return Ok(None);
+    }
+
+    match extractor(&mmap[..], &destination, should_cancel) {
+        Some(Ok(bytes)) => {
+            report.files_written += 1;
+            if bytes > 0 {
+                progress(bytes);
+            }
+            Ok(Some(report))
+        }
+        Some(Err(err)) => Err(err.into()),
+        None => Ok(None),
     }
 }
 

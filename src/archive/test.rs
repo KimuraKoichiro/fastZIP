@@ -18,6 +18,7 @@ use super::native::{
 };
 use super::parallel_stream::{
     ParallelLz4Reader, open_parallel_bzip2_reader, parallel_decode_threads,
+    try_test_gzip_mmap_parallel, try_test_lz4_mmap_parallel, try_test_zstd_mmap_parallel,
 };
 use super::{
     ArchiveFormat, ZipChunkIndex, build_zip_chunk_spans, decompress_zip_chunk_raw,
@@ -73,9 +74,16 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
             );
             test_tar(path, &format, started, || Ok(reader))
         }
-        ArchiveFormat::Gz => test_stream(path, &format, started, || {
-            open_parallel_gzip_reader_for_path(path).map(|(r, _)| r)
-        }),
+        ArchiveFormat::Gz => {
+            if let Some(report) = try_test_stream_mmap(path, &format, started, |mmap| {
+                try_test_gzip_mmap_parallel(mmap)
+            })? {
+                return Ok(report);
+            }
+            test_stream(path, &format, started, || {
+                open_parallel_gzip_reader_for_path(path).map(|(r, _)| r)
+            })
+        }
         ArchiveFormat::Bz2 => test_stream(path, &format, started, || {
             Ok(open_parallel_bzip2_reader(
                 open_archive_input_reader(path)?.0,
@@ -84,15 +92,29 @@ pub(crate) fn test_archive(path: &Path, password: Option<&str>) -> Result<TestRe
         ArchiveFormat::Xz => test_stream(path, &format, started, || {
             open_parallel_xz_reader_for_path(path).map(|(r, _)| r)
         }),
-        ArchiveFormat::Zst => test_stream(path, &format, started, || {
-            open_parallel_zstd_reader_for_path(path).map(|(r, _)| r)
-        }),
-        ArchiveFormat::Lz4 => test_stream(path, &format, started, || {
-            Ok(ParallelLz4Reader::new(
-                open_archive_input_reader(path)?.0,
-                parallel_decode_threads(),
-            ))
-        }),
+        ArchiveFormat::Zst => {
+            if let Some(report) = try_test_stream_mmap(path, &format, started, |mmap| {
+                try_test_zstd_mmap_parallel(mmap)
+            })? {
+                return Ok(report);
+            }
+            test_stream(path, &format, started, || {
+                open_parallel_zstd_reader_for_path(path).map(|(r, _)| r)
+            })
+        }
+        ArchiveFormat::Lz4 => {
+            if let Some(report) = try_test_stream_mmap(path, &format, started, |mmap| {
+                try_test_lz4_mmap_parallel(mmap)
+            })? {
+                return Ok(report);
+            }
+            test_stream(path, &format, started, || {
+                Ok(ParallelLz4Reader::new(
+                    open_archive_input_reader(path)?.0,
+                    parallel_decode_threads(),
+                ))
+            })
+        }
         ArchiveFormat::Wim | ArchiveFormat::Iso => {
             bail!("Integrity testing is not supported for WIM/ISO archives")
         }
@@ -478,6 +500,42 @@ fn test_tar<R: Read>(
 
     report.elapsed = started.elapsed();
     Ok(report)
+}
+
+fn try_test_stream_mmap<F>(
+    path: &Path,
+    format: &ArchiveFormat,
+    started: Instant,
+    tester: F,
+) -> Result<Option<TestReport>>
+where
+    F: FnOnce(&[u8]) -> Option<std::io::Result<u64>>,
+{
+    if parallel_decode_threads() <= 1 {
+        return Ok(None);
+    }
+    let (input_reader, _) = open_archive_input_reader(path)?;
+    let ArchiveInputReader::Single(buf_reader) = input_reader else {
+        return Ok(None);
+    };
+    let file = buf_reader.into_inner();
+    let Some(mmap) = try_mmap_file(&file) else {
+        return Ok(None);
+    };
+    let Some(res) = tester(&mmap[..]) else {
+        return Ok(None);
+    };
+    let mut report = TestReport::new_empty(path, *format, started);
+    report.entries_tested = 1;
+    match res {
+        Ok(bytes) => report.bytes_read = bytes,
+        Err(e) => {
+            report.entries_failed = 1;
+            report.errors.push(format!("{e:#}"));
+        }
+    }
+    report.elapsed = started.elapsed();
+    Ok(Some(report))
 }
 
 fn test_stream<R: Read>(
