@@ -52,6 +52,8 @@ use libdeflater::Decompressor as WholeBufferDeflateDecompressor;
 use native::{ArchiveInputReader, open_archive_input_reader};
 use parallel_stream::{
     ParallelBzip2Writer, ParallelGzipWriter, ParallelLz4Writer, ParallelZstdWriter,
+    compress_bzip2_mmap_parallel, compress_gzip_mmap_parallel, compress_lz4_mmap_parallel,
+    compress_zstd_mmap_parallel,
 };
 use sevenz_turbo::encoder_options::{
     AesEncoderOptions as SevenZAesEncoderOptions, DeltaOptions as SevenZDeltaOptions,
@@ -675,7 +677,7 @@ impl CompressionLevel {
             Self::Fast => 3,
             Self::Normal => 9,
             Self::Maximum => 15,
-            Self::Ultra => 22,
+            Self::Ultra => 19,
         }
     }
 
@@ -1570,55 +1572,62 @@ pub(crate) fn decompress_zip_chunk_raw(
     out: &mut [u8],
     is_last: bool,
 ) -> Result<()> {
-    let mut decompressor = RawDeflateDecompressor::new(false);
-    let mut in_pos = 0usize;
-    let mut out_pos = 0usize;
-    let flush = if is_last {
-        FlushDecompress::Finish
-    } else {
-        FlushDecompress::Sync
-    };
-
-    loop {
-        let before_in = decompressor.total_in();
-        let before_out = decompressor.total_out();
-        let status = decompressor
-            .decompress(&compressed[in_pos..], &mut out[out_pos..], flush)
-            .map_err(|e| anyhow!("Deflate chunk decompress failed: {e}"))?;
-        let consumed = (decompressor.total_in() - before_in) as usize;
-        let produced = (decompressor.total_out() - before_out) as usize;
-        in_pos += consumed;
-        out_pos += produced;
-
-        if is_last {
-            if status == FlateStatus::StreamEnd {
-                break;
-            }
+    thread_local! {
+        static ZIP_CHUNK_DECOMP: RefCell<RawDeflateDecompressor> =
+            RefCell::new(RawDeflateDecompressor::new(false));
+    }
+    ZIP_CHUNK_DECOMP.with(|cell| {
+        let mut decompressor = cell.borrow_mut();
+        decompressor.reset(false);
+        let mut in_pos = 0usize;
+        let mut out_pos = 0usize;
+        let flush = if is_last {
+            FlushDecompress::Finish
         } else {
-            if status == FlateStatus::StreamEnd {
-                bail!("Unexpected early DEFLATE StreamEnd in non-final chunk");
+            FlushDecompress::Sync
+        };
+
+        loop {
+            let before_in = decompressor.total_in();
+            let before_out = decompressor.total_out();
+            let status = decompressor
+                .decompress(&compressed[in_pos..], &mut out[out_pos..], flush)
+                .map_err(|e| anyhow!("Deflate chunk decompress failed: {e}"))?;
+            let consumed = (decompressor.total_in() - before_in) as usize;
+            let produced = (decompressor.total_out() - before_out) as usize;
+            in_pos += consumed;
+            out_pos += produced;
+
+            if is_last {
+                if status == FlateStatus::StreamEnd {
+                    break;
+                }
+            } else {
+                if status == FlateStatus::StreamEnd {
+                    bail!("Unexpected early DEFLATE StreamEnd in non-final chunk");
+                }
+                if in_pos == compressed.len() && out_pos == out.len() {
+                    break;
+                }
             }
-            if in_pos == compressed.len() && out_pos == out.len() {
-                break;
+
+            if consumed == 0 && produced == 0 {
+                if !is_last && in_pos == compressed.len() && out_pos == out.len() {
+                    break;
+                }
+                bail!("Deflate chunk decompress stalled");
             }
         }
 
-        if consumed == 0 && produced == 0 {
-            if !is_last && in_pos == compressed.len() && out_pos == out.len() {
-                break;
-            }
-            bail!("Deflate chunk decompress stalled");
+        if in_pos != compressed.len() || out_pos != out.len() {
+            bail!(
+                "Deflate chunk length mismatch (in {in_pos}/{}, out {out_pos}/{})",
+                compressed.len(),
+                out.len()
+            );
         }
-    }
-
-    if in_pos != compressed.len() || out_pos != out.len() {
-        bail!(
-            "Deflate chunk length mismatch (in {in_pos}/{}, out {out_pos}/{})",
-            compressed.len(),
-            out.len()
-        );
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 pub(crate) fn build_zip_chunk_spans(
@@ -3282,7 +3291,7 @@ fn create_zstd_encoder<W: Write>(
     if enable_ldm {
         let _ = encoder.long_distance_matching(true);
     }
-    if level >= 20 {
+    if level >= 19 {
         let _ = encoder.window_log(27);
     }
     Ok(encoder)
@@ -4578,6 +4587,67 @@ where
         .metadata()
         .with_context(|| format!("Failed to inspect {}", source.display()))?
         .len();
+
+    if options.thread_count > 1 {
+        let can_mmap_fast = match options.format {
+            CompressionFormat::Gz | CompressionFormat::Bz2 | CompressionFormat::Lz4 => {
+                input_len >= 2 * 1024 * 1024
+            }
+            CompressionFormat::Zst => {
+                options.level.zstd_level() <= 9 && input_len >= 8 * 1024 * 1024
+            }
+            _ => false,
+        };
+        if can_mmap_fast && let Some(mmap) = try_mmap_file(&input) {
+            let mut buffered = BufWriter::with_capacity(4 * 1024 * 1024, output_file);
+            let res = match options.format {
+                CompressionFormat::Gz => compress_gzip_mmap_parallel(
+                    &mmap[..],
+                    &mut buffered,
+                    options.level.gzip_level(),
+                    options.thread_count as usize,
+                    progress,
+                    should_cancel,
+                ),
+                CompressionFormat::Bz2 => compress_bzip2_mmap_parallel(
+                    &mmap[..],
+                    &mut buffered,
+                    options.level.bzip2_level(),
+                    options.thread_count as usize,
+                    progress,
+                    should_cancel,
+                ),
+                CompressionFormat::Zst => compress_zstd_mmap_parallel(
+                    &mmap[..],
+                    &mut buffered,
+                    options.level.zstd_level() as i32,
+                    options.thread_count as usize,
+                    progress,
+                    should_cancel,
+                ),
+                CompressionFormat::Lz4 => compress_lz4_mmap_parallel(
+                    &mmap[..],
+                    &mut buffered,
+                    options.thread_count as usize,
+                    progress,
+                    should_cancel,
+                ),
+                _ => unreachable!(),
+            };
+            res.map_err(|err| {
+                if err.kind() == io::ErrorKind::Interrupted {
+                    anyhow!("Operation canceled")
+                } else {
+                    anyhow!("Failed to compress {}: {err}", source.display())
+                }
+            })?;
+            buffered.flush()?;
+            report.files_added = 1;
+            report.input_bytes = input_len;
+            return Ok(());
+        }
+    }
+
     let mut reader = ProgressReader::new(input, progress, should_cancel);
 
     match options.format {

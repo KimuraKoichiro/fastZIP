@@ -44,10 +44,23 @@ const LZ4_FLG_BLOCK_CHECKSUM: u8 = 0b0001_0000;
 const LZ4_FLG_CONTENT_SIZE: u8 = 0b0000_1000;
 const LZ4_FLG_CONTENT_CHECKSUM: u8 = 0b0000_0100;
 const LZ4_FLG_DICT_ID: u8 = 0b0000_0001;
-const LZ4_FLG_INDEP_AND_CONTENT_CHECKSUM: u8 =
-    LZ4_FLG_VERSION_BITS | LZ4_FLG_INDEP_BLOCKS | LZ4_FLG_CONTENT_CHECKSUM;
+const LZ4_FLG_INDEP_AND_BLOCK_CHECKSUM: u8 =
+    LZ4_FLG_VERSION_BITS | LZ4_FLG_INDEP_BLOCKS | LZ4_FLG_BLOCK_CHECKSUM;
+const LZ4_FLG_INDEP_BLOCK_CRC_AND_SIZE: u8 =
+    LZ4_FLG_INDEP_AND_BLOCK_CHECKSUM | LZ4_FLG_CONTENT_SIZE;
 const LZ4_BD_MAX_4MB: u8 = 0x70;
 const LZ4_UNCOMPRESSED_BIT: u32 = 0x8000_0000;
+
+fn run_in_rayon_pool<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+    let target = threads.max(1);
+    if target >= rayon::current_num_threads() {
+        return f();
+    }
+    match rayon::ThreadPoolBuilder::new().num_threads(target).build() {
+        Ok(pool) => pool.install(f),
+        Err(_) => f(),
+    }
+}
 
 pub(crate) fn parallel_decode_threads() -> usize {
     thread::available_parallelism()
@@ -448,26 +461,26 @@ fn gzip_worker_loop(
     }
 }
 
-fn deflate_gzip_chunk(
-    job: GzipChunkJob,
+fn deflate_raw_slice(
+    data: &[u8],
+    dict: Option<&[u8]>,
+    is_last: bool,
     compressor: &mut Compress,
     scratch: &mut [u8],
     emit_indep_marker: bool,
-) -> io::Result<GzipChunkResult> {
+) -> io::Result<(Vec<u8>, Crc32Hasher)> {
     compressor.reset();
-    if let Some(dict) = job.dict.as_deref()
-        && !dict.is_empty()
-    {
+    if let Some(dict) = dict.filter(|d| !d.is_empty()) {
         compressor.set_dictionary(dict).map_err(io::Error::other)?;
     }
 
-    let raw_len = job.data.len();
+    let raw_len = data.len();
     let mut crc = Crc32Hasher::new();
-    crc.update(&job.data);
+    crc.update(data);
 
     let mut compressed = Vec::with_capacity(raw_len / 2 + 256);
     let mut offset = 0usize;
-    let final_flush = if job.is_last {
+    let final_flush = if is_last {
         FlushCompress::Finish
     } else {
         FlushCompress::Sync
@@ -476,13 +489,13 @@ fn deflate_gzip_chunk(
     loop {
         let before_in = compressor.total_in();
         let before_out = compressor.total_out();
-        let flush = if offset >= job.data.len() {
+        let flush = if offset >= data.len() {
             final_flush
         } else {
             FlushCompress::None
         };
         let status = compressor
-            .compress(&job.data[offset..], scratch, flush)
+            .compress(&data[offset..], scratch, flush)
             .map_err(io::Error::other)?;
         let consumed = (compressor.total_in() - before_in) as usize;
         let produced = (compressor.total_out() - before_out) as usize;
@@ -491,7 +504,7 @@ fn deflate_gzip_chunk(
             compressed.extend_from_slice(&scratch[..produced]);
         }
 
-        if offset >= job.data.len() {
+        if offset >= data.len() {
             match flush {
                 FlushCompress::Finish if status == FlateStatus::StreamEnd => break,
                 FlushCompress::Sync
@@ -508,7 +521,7 @@ fn deflate_gzip_chunk(
         }
     }
 
-    if !job.is_last && emit_indep_marker {
+    if !is_last && emit_indep_marker {
         if !compressed.ends_with(&[0x00, 0x00, 0xFF, 0xFF]) {
             return Err(io::Error::other(
                 "Parallel GZIP chunk did not terminate with DEFLATE sync marker",
@@ -517,6 +530,25 @@ fn deflate_gzip_chunk(
         compressed.extend_from_slice(&GZIP_EMPTY_STORED_BLOCK);
     }
 
+    Ok((compressed, crc))
+}
+
+fn deflate_gzip_chunk(
+    job: GzipChunkJob,
+    compressor: &mut Compress,
+    scratch: &mut [u8],
+    emit_indep_marker: bool,
+) -> io::Result<GzipChunkResult> {
+    let raw_len = job.data.len();
+    let (compressed, crc) = deflate_raw_slice(
+        &job.data,
+        job.dict.as_deref(),
+        job.is_last,
+        compressor,
+        scratch,
+        emit_indep_marker,
+    )?;
+
     Ok(GzipChunkResult {
         index: job.index,
         compressed,
@@ -524,6 +556,164 @@ fn deflate_gzip_chunk(
         raw_len,
         recycled_data: job.data,
     })
+}
+
+pub(crate) fn compress_gzip_mmap_parallel<W: Write>(
+    mmap: &[u8],
+    writer: &mut W,
+    level: u32,
+    threads: usize,
+    progress: &mut impl FnMut(u64),
+    should_cancel: &mut impl FnMut() -> bool,
+) -> io::Result<()> {
+    let level = level.clamp(1, 9);
+    let independent_chunks = level <= 7;
+    if independent_chunks {
+        writer.write_all(&GZIP_INDEP_FEXTRA_HEADER)?;
+    } else {
+        writer.write_all(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff])?;
+    }
+
+    if mmap.is_empty() {
+        let mut comp = Compress::new(Compression::new(level), false);
+        let mut scratch = vec![0u8; GZIP_SCRATCH_BYTES];
+        let (compressed, crc) = deflate_raw_slice(&[], None, true, &mut comp, &mut scratch, false)?;
+        writer.write_all(&compressed)?;
+        let mut trailer = [0u8; 8];
+        trailer[..4].copy_from_slice(&crc.finalize().to_le_bytes());
+        writer.write_all(&trailer)?;
+        return Ok(());
+    }
+
+    let worker_count = threads.clamp(1, 32);
+    let total_chunks = mmap.len().div_ceil(GZIP_CHUNK_BYTES);
+    let wave_size = worker_count.saturating_mul(2).max(2);
+    let mut combined_crc = Crc32Hasher::new();
+
+    for wave_start_idx in (0..total_chunks).step_by(wave_size) {
+        if should_cancel() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Operation canceled",
+            ));
+        }
+        let wave_end_idx = (wave_start_idx + wave_size).min(total_chunks);
+        let results: io::Result<Vec<(Vec<u8>, Crc32Hasher, u64)>> =
+            run_in_rayon_pool(worker_count, || {
+                (wave_start_idx..wave_end_idx)
+                    .into_par_iter()
+                    .map(|idx| {
+                        thread_local! {
+                            static GZ_MMAP_COMP: RefCell<Option<(u32, Compress, Vec<u8>)>> =
+                                const { RefCell::new(None) };
+                        }
+                        let start = idx * GZIP_CHUNK_BYTES;
+                        let end = (start + GZIP_CHUNK_BYTES).min(mmap.len());
+                        let is_last = idx + 1 == total_chunks;
+                        let dict = (!independent_chunks && start > 0)
+                            .then(|| &mmap[start.saturating_sub(GZIP_DICT_BYTES)..start]);
+                        GZ_MMAP_COMP.with(|cell| {
+                            let mut slot = cell.borrow_mut();
+                            let reset = match slot.as_ref() {
+                                Some((lvl, _, _)) => *lvl != level,
+                                None => true,
+                            };
+                            if reset {
+                                *slot = Some((
+                                    level,
+                                    Compress::new(Compression::new(level), false),
+                                    vec![0u8; GZIP_SCRATCH_BYTES],
+                                ));
+                            }
+                            let (_, comp, scratch) = slot.as_mut().expect("gzip ctx initialized");
+                            let (compressed, crc) = deflate_raw_slice(
+                                &mmap[start..end],
+                                dict,
+                                is_last,
+                                comp,
+                                scratch,
+                                independent_chunks,
+                            )?;
+                            Ok((compressed, crc, (end - start) as u64))
+                        })
+                    })
+                    .collect()
+            });
+
+        let mut wave_bytes = 0u64;
+        for (compressed, crc, raw_len) in results? {
+            writer.write_all(&compressed)?;
+            combined_crc.combine(&crc);
+            wave_bytes += raw_len;
+        }
+        if wave_bytes > 0 {
+            progress(wave_bytes);
+        }
+    }
+
+    let mut trailer = [0u8; 8];
+    trailer[..4].copy_from_slice(&combined_crc.finalize().to_le_bytes());
+    trailer[4..8].copy_from_slice(&((mmap.len() as u64 & 0xffff_ffff) as u32).to_le_bytes());
+    writer.write_all(&trailer)?;
+    Ok(())
+}
+
+pub(crate) fn compress_bzip2_mmap_parallel<W: Write>(
+    mmap: &[u8],
+    writer: &mut W,
+    level: u32,
+    threads: usize,
+    progress: &mut impl FnMut(u64),
+    should_cancel: &mut impl FnMut() -> bool,
+) -> io::Result<()> {
+    let level = level.clamp(1, 9);
+    if mmap.is_empty() {
+        let encoder = BzEncoder::new(Vec::new(), BzCompression::new(level));
+        let empty = encoder.finish()?;
+        writer.write_all(&empty)?;
+        return Ok(());
+    }
+
+    let worker_count = threads.clamp(1, 32);
+    let wave_size = worker_count.saturating_mul(2).max(2);
+    let total_chunks = mmap.len().div_ceil(BZIP2_BLOCK_BYTES);
+
+    for wave_start_idx in (0..total_chunks).step_by(wave_size) {
+        if should_cancel() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Operation canceled",
+            ));
+        }
+        let wave_end_idx = (wave_start_idx + wave_size).min(total_chunks);
+        let results: io::Result<Vec<(Vec<u8>, u64)>> = run_in_rayon_pool(worker_count, || {
+            (wave_start_idx..wave_end_idx)
+                .into_par_iter()
+                .map(|idx| {
+                    let start = idx * BZIP2_BLOCK_BYTES;
+                    let end = (start + BZIP2_BLOCK_BYTES).min(mmap.len());
+                    let slice = &mmap[start..end];
+                    let mut encoder = BzEncoder::new(
+                        Vec::with_capacity(slice.len() / 2 + 256),
+                        BzCompression::new(level),
+                    );
+                    encoder.write_all(slice)?;
+                    let compressed = encoder.finish()?;
+                    Ok((compressed, slice.len() as u64))
+                })
+                .collect()
+        });
+
+        let mut wave_bytes = 0u64;
+        for (compressed, raw_len) in results? {
+            writer.write_all(&compressed)?;
+            wave_bytes += raw_len;
+        }
+        if wave_bytes > 0 {
+            progress(wave_bytes);
+        }
+    }
+    Ok(())
 }
 
 /// Multi-threaded multi-stream BZip2 writer (`pbzip2`-style).
@@ -633,6 +823,7 @@ struct Lz4WriteResult {
     index: usize,
     compressed: Vec<u8>,
     block_size_header: u32,
+    block_crc: u32,
     recycled_data: Vec<u8>,
 }
 
@@ -641,11 +832,10 @@ struct SharedLz4WriteQueue {
     closed: bool,
 }
 
-/// Multi-threaded standard LZ4 Frame writer (`Max4MB` independent blocks + content checksum).
+/// Multi-threaded standard LZ4 Frame writer (`Max4MB` independent blocks + block checksums).
 ///
-/// Each 4 MiB chunk is compressed independently across worker threads while the ordered
-/// output writer preserves frame sequence, fallback-stores incompressible chunks verbatim,
-/// and computes the frame content xxHash32 checksum.
+/// Each 4 MiB chunk is compressed and checksummed independently across worker threads while the
+/// ordered output writer preserves frame sequence and fallback-stores incompressible chunks verbatim.
 pub(crate) struct ParallelLz4Writer<W: Write> {
     inner: Option<W>,
     worker_count: usize,
@@ -655,7 +845,6 @@ pub(crate) struct ParallelLz4Writer<W: Write> {
     next_write_index: usize,
     pending_outputs: BTreeMap<usize, Lz4WriteResult>,
     active_buf: Vec<u8>,
-    content_hasher: XxHash32,
     header_written: bool,
     finished: bool,
     first_error: Option<io::Error>,
@@ -701,7 +890,6 @@ impl<W: Write> ParallelLz4Writer<W> {
             next_write_index: 0,
             pending_outputs: BTreeMap::new(),
             active_buf: Vec::with_capacity(LZ4_BLOCK_BYTES),
-            content_hasher: XxHash32::with_seed(0),
             header_written: false,
             finished: false,
             first_error: None,
@@ -717,7 +905,7 @@ impl<W: Write> ParallelLz4Writer<W> {
 
     fn write_header(&mut self) -> io::Result<()> {
         if !self.header_written {
-            let desc = [LZ4_FLG_INDEP_AND_CONTENT_CHECKSUM, LZ4_BD_MAX_4MB];
+            let desc = [LZ4_FLG_INDEP_AND_BLOCK_CHECKSUM, LZ4_BD_MAX_4MB];
             let hc = ((XxHash32::oneshot(0, &desc) >> 8) & 0xff) as u8;
             let mut header = [0u8; 7];
             header[..4].copy_from_slice(&LZ4_FRAME_MAGIC.to_le_bytes());
@@ -790,6 +978,7 @@ impl<W: Write> ParallelLz4Writer<W> {
             } else {
                 writer.write_all(&chunk.compressed)?;
             }
+            writer.write_all(&chunk.block_crc.to_le_bytes())?;
             if self.recycled_buffers.len() < self.worker_count.saturating_mul(2) {
                 chunk.recycled_data.clear();
                 self.recycled_buffers.push(chunk.recycled_data);
@@ -811,8 +1000,6 @@ impl<W: Write> ParallelLz4Writer<W> {
         while self.inflight_count >= self.max_inflight {
             self.wait_for_one_result()?;
         }
-
-        self.content_hasher.write(&data);
 
         let index = self.next_submit_index;
         self.next_submit_index += 1;
@@ -874,12 +1061,8 @@ impl<W: Write> ParallelLz4Writer<W> {
                 return Err(err);
             }
 
-            let content_crc = self.content_hasher.finish_32();
-            let mut trailer = [0u8; 8];
-            // 0u32 endmark followed by content checksum
-            trailer[4..8].copy_from_slice(&content_crc.to_le_bytes());
             let writer = self.inner_mut()?;
-            writer.write_all(&trailer)?;
+            writer.write_all(&[0u8; 4])?;
             writer.flush()?;
             Ok(())
         })();
@@ -967,17 +1150,21 @@ fn lz4_write_worker_loop(
                 .map_err(|e| io::Error::other(format!("LZ4 block compression error: {e}")))?;
 
             if comp_len < raw_len {
+                let block_crc = XxHash32::oneshot(0, &scratch[..comp_len]);
                 Ok(Lz4WriteResult {
                     index: job.index,
                     compressed: scratch[..comp_len].to_vec(),
                     block_size_header: comp_len as u32,
+                    block_crc,
                     recycled_data: job.data,
                 })
             } else {
+                let block_crc = XxHash32::oneshot(0, &job.data);
                 Ok(Lz4WriteResult {
                     index: job.index,
                     compressed: Vec::new(),
                     block_size_header: LZ4_UNCOMPRESSED_BIT | (raw_len as u32),
+                    block_crc,
                     recycled_data: job.data,
                 })
             }
@@ -988,6 +1175,100 @@ fn lz4_write_worker_loop(
             break;
         }
     }
+}
+
+pub(crate) fn compress_lz4_mmap_parallel<W: Write>(
+    mmap: &[u8],
+    writer: &mut W,
+    threads: usize,
+    progress: &mut impl FnMut(u64),
+    should_cancel: &mut impl FnMut() -> bool,
+) -> io::Result<()> {
+    let mut header = [0u8; 15];
+    header[..4].copy_from_slice(&LZ4_FRAME_MAGIC.to_le_bytes());
+    header[4] = LZ4_FLG_INDEP_BLOCK_CRC_AND_SIZE;
+    header[5] = LZ4_BD_MAX_4MB;
+    header[6..14].copy_from_slice(&(mmap.len() as u64).to_le_bytes());
+    header[14] = ((XxHash32::oneshot(0, &header[4..14]) >> 8) & 0xff) as u8;
+    writer.write_all(&header)?;
+
+    let worker_count = threads.clamp(1, 32);
+    let total_blocks = mmap.len().div_ceil(LZ4_BLOCK_BYTES);
+    let wave_size = worker_count.saturating_mul(2).max(2);
+
+    for wave_start_idx in (0..total_blocks).step_by(wave_size) {
+        if should_cancel() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Operation canceled",
+            ));
+        }
+        let wave_end_idx = (wave_start_idx + wave_size).min(total_blocks);
+        let results: io::Result<Vec<(u32, Option<Vec<u8>>, u32, usize, usize)>> = run_in_rayon_pool(
+            worker_count,
+            || {
+                (wave_start_idx..wave_end_idx)
+                    .into_par_iter()
+                    .map(|idx| {
+                        thread_local! {
+                            static LZ4_MMAP_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+                        }
+                        let start = idx * LZ4_BLOCK_BYTES;
+                        let end = (start + LZ4_BLOCK_BYTES).min(mmap.len());
+                        let slice = &mmap[start..end];
+                        let raw_len = slice.len();
+                        LZ4_MMAP_SCRATCH.with(|cell| {
+                            let mut scratch = cell.borrow_mut();
+                            let max_out = get_maximum_output_size(LZ4_BLOCK_BYTES);
+                            if scratch.len() < max_out {
+                                scratch.resize(max_out, 0);
+                            }
+                            let comp_len = compress_into(slice, &mut scratch).map_err(|e| {
+                                io::Error::other(format!("LZ4 block compression error: {e}"))
+                            })?;
+                            if comp_len < raw_len {
+                                let crc = XxHash32::oneshot(0, &scratch[..comp_len]);
+                                Ok((
+                                    comp_len as u32,
+                                    Some(scratch[..comp_len].to_vec()),
+                                    crc,
+                                    start,
+                                    end,
+                                ))
+                            } else {
+                                let crc = XxHash32::oneshot(0, slice);
+                                Ok((
+                                    LZ4_UNCOMPRESSED_BIT | (raw_len as u32),
+                                    None,
+                                    crc,
+                                    start,
+                                    end,
+                                ))
+                            }
+                        })
+                    })
+                    .collect()
+            },
+        );
+
+        let mut wave_bytes = 0u64;
+        for (hdr, comp_opt, crc, start, end) in results? {
+            writer.write_all(&hdr.to_le_bytes())?;
+            if let Some(comp) = comp_opt {
+                writer.write_all(&comp)?;
+            } else {
+                writer.write_all(&mmap[start..end])?;
+            }
+            writer.write_all(&crc.to_le_bytes())?;
+            wave_bytes += (end - start) as u64;
+        }
+        if wave_bytes > 0 {
+            progress(wave_bytes);
+        }
+    }
+
+    writer.write_all(&[0u8; 4])?;
+    Ok(())
 }
 
 struct Lz4FrameSpec {
@@ -1981,11 +2262,30 @@ mod tests {
         );
 
         let mut bad_lz4 = lz4_bytes.clone();
-        let last = bad_lz4.len() - 1;
-        bad_lz4[last] ^= 0xFF;
+        let block_crc_pos = bad_lz4.len() - 5;
+        bad_lz4[block_crc_pos] ^= 0xFF;
         let bad_lz4_dest = dir.path().join("bad_lz4.bin");
         assert!(
             try_extract_lz4_mmap_parallel(&bad_lz4, &bad_lz4_dest, &mut || false)
+                .unwrap()
+                .is_err()
+        );
+        assert!(!bad_lz4_dest.exists());
+
+        // Also ensure external LZ4 frames carrying C.Checksum detect trailing corruption.
+        let mut ext_lz4_enc = lz4_flex::frame::FrameEncoder::with_frame_info(
+            lz4_flex::frame::FrameInfo::new()
+                .block_size(lz4_flex::frame::BlockSize::Max4MB)
+                .block_mode(lz4_flex::frame::BlockMode::Independent)
+                .content_checksum(true),
+            Vec::new(),
+        );
+        ext_lz4_enc.write_all(&payload).unwrap();
+        let mut bad_ext_lz4 = ext_lz4_enc.finish().unwrap();
+        let ext_last = bad_ext_lz4.len() - 1;
+        bad_ext_lz4[ext_last] ^= 0xFF;
+        assert!(
+            try_extract_lz4_mmap_parallel(&bad_ext_lz4, &bad_lz4_dest, &mut || false)
                 .unwrap()
                 .is_err()
         );
@@ -2042,6 +2342,115 @@ mod tests {
         );
         assert!(!bad_gz_dest.exists());
     }
+
+    #[test]
+    fn mmap_parallel_stream_compressors_roundtrip_and_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload: Vec<u8> = (0..(10 * 1024 * 1024 + 3333))
+            .map(|i| b"fastzip-mmap-parallel-compress-roundtrip-0123456789\n"[i % 52])
+            .collect();
+
+        // 1. LZ4 zero-copy mmap compressor (B.Checksum + C.Size, no C.Checksum)
+        let mut lz4_out = Vec::new();
+        compress_lz4_mmap_parallel(&payload, &mut lz4_out, 4, &mut |_| {}, &mut || false).unwrap();
+        let flg = lz4_out[4];
+        assert_ne!(flg & LZ4_FLG_BLOCK_CHECKSUM, 0);
+        assert_ne!(flg & LZ4_FLG_CONTENT_SIZE, 0);
+        assert_eq!(flg & LZ4_FLG_CONTENT_CHECKSUM, 0);
+        let declared_size = u64::from_le_bytes(lz4_out[6..14].try_into().unwrap());
+        assert_eq!(declared_size, payload.len() as u64);
+
+        let mut lz4_std_decoded = Vec::new();
+        Lz4FrameDecoder::new(&lz4_out[..])
+            .read_to_end(&mut lz4_std_decoded)
+            .unwrap();
+        assert_eq!(lz4_std_decoded, payload);
+        let lz4_dest = dir.path().join("lz4_mmap.bin");
+        assert_eq!(
+            try_extract_lz4_mmap_parallel(&lz4_out, &lz4_dest, &mut || false)
+                .unwrap()
+                .unwrap(),
+            payload.len() as u64
+        );
+        assert_eq!(std::fs::read(&lz4_dest).unwrap(), payload);
+        assert_eq!(
+            try_test_lz4_mmap_parallel(&lz4_out).unwrap().unwrap(),
+            payload.len() as u64
+        );
+
+        // 2. ZSTD zero-copy mmap compressor
+        let mut zst_out = Vec::new();
+        compress_zstd_mmap_parallel(&payload, &mut zst_out, 3, 4, &mut |_| {}, &mut || false)
+            .unwrap();
+        let mut zst_std_decoded = Vec::new();
+        zstd::stream::Decoder::new(&zst_out[..])
+            .unwrap()
+            .read_to_end(&mut zst_std_decoded)
+            .unwrap();
+        assert_eq!(zst_std_decoded, payload);
+        let zst_dest = dir.path().join("zst_mmap.bin");
+        assert_eq!(
+            try_extract_zstd_mmap_parallel(&zst_out, &zst_dest, &mut || false)
+                .unwrap()
+                .unwrap(),
+            payload.len() as u64
+        );
+        assert_eq!(std::fs::read(&zst_dest).unwrap(), payload);
+        assert_eq!(
+            try_test_zstd_mmap_parallel(&zst_out).unwrap().unwrap(),
+            payload.len() as u64
+        );
+
+        // 3. GZIP zero-copy mmap compressor at level 6 (FZ parallel) and level 8 (32 KiB dict)
+        let mut gz6_out = Vec::new();
+        compress_gzip_mmap_parallel(&payload, &mut gz6_out, 6, 4, &mut |_| {}, &mut || false)
+            .unwrap();
+        let mut gz6_std = Vec::new();
+        GzDecoder::new(&gz6_out[..])
+            .read_to_end(&mut gz6_std)
+            .unwrap();
+        assert_eq!(gz6_std, payload);
+        let gz_dest = dir.path().join("gz_mmap.bin");
+        assert_eq!(
+            try_extract_gzip_mmap_parallel(&gz6_out, &gz_dest, &mut || false)
+                .unwrap()
+                .unwrap(),
+            payload.len() as u64
+        );
+        assert_eq!(std::fs::read(&gz_dest).unwrap(), payload);
+        assert_eq!(
+            try_test_gzip_mmap_parallel(&gz6_out).unwrap().unwrap(),
+            payload.len() as u64
+        );
+
+        let mut gz8_out = Vec::new();
+        compress_gzip_mmap_parallel(&payload, &mut gz8_out, 8, 4, &mut |_| {}, &mut || false)
+            .unwrap();
+        let mut gz8_std = Vec::new();
+        MultiGzDecoder::new(&gz8_out[..])
+            .read_to_end(&mut gz8_std)
+            .unwrap();
+        assert_eq!(gz8_std, payload);
+
+        // 4. BZIP2 zero-copy mmap compressor
+        let mut bz2_out = Vec::new();
+        compress_bzip2_mmap_parallel(&payload, &mut bz2_out, 6, 4, &mut |_| {}, &mut || false)
+            .unwrap();
+        let mut bz2_std = Vec::new();
+        MultiBzDecoder::new(&bz2_out[..])
+            .read_to_end(&mut bz2_std)
+            .unwrap();
+        assert_eq!(bz2_std, payload);
+
+        // 5. Cancellation mid-stream returns Interrupted (threads=1 => wave_size=2 across 6 2 MiB chunks)
+        let mut calls = 0usize;
+        let cancel_res =
+            compress_gzip_mmap_parallel(&payload, &mut Vec::new(), 6, 1, &mut |_| {}, &mut || {
+                calls += 1;
+                calls > 1
+            });
+        assert_eq!(cancel_res.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    }
 }
 
 const ZSTD_PAR_DECODE_MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
@@ -2049,14 +2458,95 @@ const ZSTD_PAR_DECODE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 pub(crate) fn zstd_parallel_profile(level: i32, requested_threads: usize) -> (usize, usize) {
     if level <= 3 {
-        (4 * 1024 * 1024, requested_threads.clamp(1, 24))
+        (4 * 1024 * 1024, requested_threads.clamp(1, 32))
     } else if level <= 9 {
-        (8 * 1024 * 1024, requested_threads.clamp(1, 16))
+        (8 * 1024 * 1024, requested_threads.clamp(1, 32))
     } else if level <= 15 {
         (16 * 1024 * 1024, requested_threads.clamp(1, 8))
     } else {
         (16 * 1024 * 1024, requested_threads.clamp(1, 4))
     }
+}
+
+pub(crate) fn compress_zstd_mmap_parallel<W: Write>(
+    mmap: &[u8],
+    writer: &mut W,
+    level: i32,
+    threads: usize,
+    progress: &mut impl FnMut(u64),
+    should_cancel: &mut impl FnMut() -> bool,
+) -> io::Result<()> {
+    if mmap.is_empty() {
+        let mut comp = ZstdBulkCompressor::new(level)?;
+        let _ = comp.include_checksum(true);
+        let z = comp.compress(b"")?;
+        writer.write_all(&z)?;
+        return Ok(());
+    }
+
+    let (frame_bytes, worker_count) = zstd_parallel_profile(level, threads);
+    let total_frames = mmap.len().div_ceil(frame_bytes);
+    let wave_size = worker_count.max(1);
+
+    for wave_start_idx in (0..total_frames).step_by(wave_size) {
+        if should_cancel() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Operation canceled",
+            ));
+        }
+        let wave_end_idx = (wave_start_idx + wave_size).min(total_frames);
+        let results: io::Result<Vec<(Vec<u8>, u64)>> = run_in_rayon_pool(worker_count, || {
+            (wave_start_idx..wave_end_idx)
+                .into_par_iter()
+                .map(|idx| {
+                    thread_local! {
+                        static ZSTD_MMAP_COMP: RefCell<Option<(i32, usize, ZstdBulkCompressor<'static>, Vec<u8>)>> =
+                            const { RefCell::new(None) };
+                    }
+                    let start = idx * frame_bytes;
+                    let end = (start + frame_bytes).min(mmap.len());
+                    let slice = &mmap[start..end];
+                    ZSTD_MMAP_COMP.with(|cell| {
+                        let mut slot = cell.borrow_mut();
+                        let reset = match slot.as_ref() {
+                            Some((lvl, fb, _, _)) => *lvl != level || *fb != frame_bytes,
+                            None => true,
+                        };
+                        if reset {
+                            let mut comp = ZstdBulkCompressor::new(level)?;
+                            let _ = comp.include_checksum(true);
+                            if frame_bytes >= 16 * 1024 * 1024 {
+                                let _ = comp.long_distance_matching(true);
+                            }
+                            let scratch =
+                                Vec::with_capacity(zstd_safe::compress_bound(frame_bytes));
+                            *slot = Some((level, frame_bytes, comp, scratch));
+                        }
+                        let (_, _, comp, scratch) =
+                            slot.as_mut().expect("zstd mmap compressor initialized");
+                        scratch.clear();
+                        let needed = zstd_safe::compress_bound(slice.len());
+                        if scratch.capacity() < needed {
+                            scratch.reserve(needed - scratch.capacity());
+                        }
+                        let written = comp.compress_to_buffer(slice, scratch)?;
+                        Ok((scratch[..written].to_vec(), slice.len() as u64))
+                    })
+                })
+                .collect()
+        });
+
+        let mut wave_bytes = 0u64;
+        for (compressed, raw_len) in results? {
+            writer.write_all(&compressed)?;
+            wave_bytes += raw_len;
+        }
+        if wave_bytes > 0 {
+            progress(wave_bytes);
+        }
+    }
+    Ok(())
 }
 
 struct ZstdWriteJob {
@@ -3292,23 +3782,7 @@ fn parse_fz_gzip_deflate_start(slice: &[u8]) -> Option<usize> {
 }
 
 fn contains_gzip_indep_header(haystack: &[u8]) -> bool {
-    const HLEN: usize = GZIP_INDEP_FEXTRA_HEADER.len();
-    if haystack.len() < HLEN {
-        return false;
-    }
-    let mut pos = 0usize;
-    while pos + HLEN <= haystack.len() {
-        // Tail byte of GZIP_INDEP_FEXTRA_HEADER is 0x00, preceded by [b'F', b'Z', 2, 0, 1, 0].
-        // Skip rapidly using the second-to-last byte (0x01) or 'F'/'Z' when possible.
-        if haystack[pos + HLEN - 1] == 0x00
-            && haystack[pos + HLEN - 2] == 0x01
-            && haystack[pos..pos + HLEN] == GZIP_INDEP_FEXTRA_HEADER
-        {
-            return true;
-        }
-        pos += 1;
-    }
-    false
+    memchr::memmem::find(haystack, &GZIP_INDEP_FEXTRA_HEADER).is_some()
 }
 
 enum GzipMmapDecodeError {
@@ -3486,30 +3960,21 @@ fn parse_fz_gzip_spans(slice: &[u8]) -> Option<GzipMmapSpans> {
         return None;
     }
 
+    let finder = memchr::memmem::Finder::new(&GZIP_INDEP_MARKER);
     let mut chunks = Vec::new();
     let mut chunk_start = 0usize;
-    let mut pos = 0usize;
-    while pos + GZIP_INDEP_MARKER.len() <= deflate_body.len() {
-        let tail_b = deflate_body[pos + 8];
-        if tail_b != 0xFF && tail_b != 0x00 {
-            pos += 9;
-            continue;
+    while let Some(rel) = finder.find(&deflate_body[chunk_start..]) {
+        let pos = chunk_start + rel;
+        let chunk_end = pos + 4;
+        let comp_len = chunk_end - chunk_start;
+        if comp_len == 0 || comp_len > GZIP_PAR_MAX_CHUNK_COMP_BYTES {
+            return None;
         }
-        if deflate_body[pos..pos + 9] == GZIP_INDEP_MARKER {
-            let chunk_end = pos + 4;
-            let comp_len = chunk_end - chunk_start;
-            if comp_len == 0 || comp_len > GZIP_PAR_MAX_CHUNK_COMP_BYTES {
-                return None;
-            }
-            chunks.push(GzipChunkSpan {
-                offset: deflate_start + chunk_start,
-                comp_len,
-            });
-            chunk_start = pos + 9;
-            pos = chunk_start;
-            continue;
-        }
-        pos += 1;
+        chunks.push(GzipChunkSpan {
+            offset: deflate_start + chunk_start,
+            comp_len,
+        });
+        chunk_start = pos + GZIP_INDEP_MARKER.len();
     }
 
     let last_len = deflate_body.len().checked_sub(chunk_start)?;

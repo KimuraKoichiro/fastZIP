@@ -1233,6 +1233,7 @@ dependencies = [
  "libdeflater",
  "lz4_flex",
  "lzma-turbo",
+ "memchr",
  "memmap2",
  "mibz2",
  "rayon",
