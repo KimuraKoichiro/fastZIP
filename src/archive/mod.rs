@@ -1,3 +1,4 @@
+pub mod auto_extract;
 pub(crate) mod codecs;
 pub mod diff;
 mod iso;
@@ -5,6 +6,7 @@ pub(crate) mod native;
 mod parallel_stream;
 pub(crate) mod platform;
 pub mod preview;
+pub mod probe;
 mod rar;
 pub mod service;
 mod sfx;
@@ -118,6 +120,11 @@ pub enum ArchiveFormat {
 
 impl ArchiveFormat {
     pub fn detect(path: &Path) -> Result<Self> {
+        probe::detect(path)
+    }
+
+    #[cfg(test)]
+    fn from_filename(path: &Path) -> Result<Self> {
         let name = path
             .file_name()
             .and_then(|value| value.to_str())
@@ -9398,11 +9405,11 @@ pub(crate) fn single_file_output_name(path: &Path, suffix: &str) -> Result<OsStr
     let file_name = file_name.to_string_lossy();
 
     if !file_name.to_ascii_lowercase().ends_with(suffix) {
-        bail!(
-            "Archive {} does not end with the expected suffix {}",
-            path.display(),
-            suffix
-        );
+        let mut output = path.file_stem().unwrap_or_default().to_owned();
+        if path.file_name() == Some(output.as_os_str()) {
+            output.push(".out");
+        }
+        return Ok(output);
     }
 
     let output_name = &file_name[..file_name.len() - suffix.len()];

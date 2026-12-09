@@ -690,35 +690,35 @@ mod tests {
     #[test]
     fn detects_common_archive_kinds() {
         assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.7z")).unwrap(),
+            ArchiveFormat::from_filename(Path::new("bundle.7z")).unwrap(),
             ArchiveFormat::SevenZip
         );
         assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.tar.gz")).unwrap(),
+            ArchiveFormat::from_filename(Path::new("bundle.tar.gz")).unwrap(),
             ArchiveFormat::TarGz
         );
         assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.tbz2")).unwrap(),
+            ArchiveFormat::from_filename(Path::new("bundle.tbz2")).unwrap(),
             ArchiveFormat::TarBz2
         );
         assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.txz")).unwrap(),
+            ArchiveFormat::from_filename(Path::new("bundle.txz")).unwrap(),
             ArchiveFormat::TarXz
         );
         assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.zip")).unwrap(),
+            ArchiveFormat::from_filename(Path::new("bundle.zip")).unwrap(),
             ArchiveFormat::Zip
         );
         assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.zip.001")).unwrap(),
+            ArchiveFormat::from_filename(Path::new("bundle.zip.001")).unwrap(),
             ArchiveFormat::Zip
         );
         assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.7z.001")).unwrap(),
+            ArchiveFormat::from_filename(Path::new("bundle.7z.001")).unwrap(),
             ArchiveFormat::SevenZip
         );
         assert_eq!(
-            ArchiveFormat::detect(Path::new("bundle.gz")).unwrap(),
+            ArchiveFormat::from_filename(Path::new("bundle.gz")).unwrap(),
             ArchiveFormat::Gz
         );
     }

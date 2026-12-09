@@ -35,6 +35,8 @@ zip = { version = "2.4", default-features = false, features = ["aes-crypto", "bz
 zstd = { version = "0.13", features = ["zstdmt"] }
 iso9660_simple = "0.2.3"
 ureq = { version = "2", features = ["json"] }
+cap-std = "4"
+cap-fs-ext = "4"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_Antimalware", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging"] }
 
@@ -66,7 +68,7 @@ strip = true
 codegen-units = 1
 
 [workspace]
-members = [".", "src-tauri"]
+members = [".", "src-tauri", "shell-extension"]
 
 [profile.dev.package.flate2]
 opt-level = 3

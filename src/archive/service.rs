@@ -422,9 +422,10 @@ mod tests {
     #[test]
     fn inspection_routes_rar_to_the_separate_adapter() {
         let service = ArchiveService::new();
-        let inspection = service
-            .inspect_archive(Path::new("D:\\archives\\sample.rar"))
-            .unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("sample");
+        std::fs::write(&path, b"Rar!\x1a\x07\x00").unwrap();
+        let inspection = service.inspect_archive(&path).unwrap();
 
         assert_eq!(inspection.format, ArchiveFormat::Rar);
         assert_eq!(inspection.backend_kind, BackendKind::RarAdapter);

@@ -4,6 +4,9 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+#[cfg(windows)]
+mod shell_worker;
+
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -46,6 +49,18 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    #[cfg(windows)]
+    #[command(hide = true)]
+    ShellWorker {
+        #[arg(value_parser=["here","folder"])]
+        mode: String,
+    },
+    /// 実データから形式を判別します
+    Detect {
+        archive: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     Test {
         archive: PathBuf,
         #[arg(long)]
@@ -61,7 +76,17 @@ enum Command {
         format: Option<ArchiveFormatArg>,
     },
     Extract {
-        archive: PathBuf,
+        #[arg(required = true)]
+        archive: Vec<PathBuf>,
+        /// アーカイブの親ディレクトリに解凍します
+        #[arg(long, conflicts_with_all = ["to_folder","output","flat","overwrite","password","scan","format"])]
+        here: bool,
+        /// アーカイブ名から新しいフォルダを作成して解凍します
+        #[arg(long, conflicts_with_all = ["output","flat","overwrite","password","scan","format"])]
+        to_folder: bool,
+        /// 内容を自動判別します（既定）
+        #[arg(long)]
+        auto: bool,
         #[arg(short, long)]
         output: Option<PathBuf>,
         #[arg(long, value_enum, default_value_t = OverwriteArg::Overwrite)]
@@ -199,6 +224,19 @@ fn run() -> Result<()> {
     let service = ArchiveService::new();
 
     match cli.command {
+        #[cfg(windows)]
+        Command::ShellWorker { mode } => shell_worker::execute(mode == "folder")?,
+        Command::Detect { archive, json } => {
+            let format = ArchiveFormat::detect(&archive)?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({"format":format,"extension":format.default_extension()})
+                );
+            } else {
+                println!("{format}");
+            }
+        }
         Command::Test {
             archive,
             password,
@@ -295,6 +333,9 @@ fn run() -> Result<()> {
         }
         Command::Extract {
             archive,
+            here,
+            to_folder,
+            auto: _,
             output,
             overwrite,
             flat,
@@ -304,6 +345,30 @@ fn run() -> Result<()> {
             scan,
         } => {
             let filename_encoding = parse_codepage(codepage.as_deref());
+            if here || to_folder {
+                use archive::auto_extract::{self, Destination};
+                let mode = if here {
+                    Destination::Here
+                } else {
+                    Destination::Folder
+                };
+                for path in archive {
+                    anyhow::ensure!(
+                        !is_stdin_path(&path),
+                        "このモードにはファイルパスが必要です"
+                    );
+                    println!(
+                        "{}",
+                        auto_extract::extract(&path, mode, filename_encoding)?.display()
+                    );
+                }
+                return Ok(());
+            }
+            anyhow::ensure!(
+                archive.len() == 1,
+                "複数選択には --here または --to-folder を指定してください"
+            );
+            let archive = archive.into_iter().next().unwrap();
             if is_stdin_path(&archive) {
                 let fmt = format.ok_or_else(|| {
                     anyhow::anyhow!("--format is required when reading archive from stdin")
