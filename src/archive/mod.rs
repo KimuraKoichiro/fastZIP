@@ -1,5 +1,7 @@
 pub mod auto_extract;
+pub mod capabilities;
 pub(crate) mod codecs;
+mod cpio;
 pub mod diff;
 mod iso;
 pub(crate) mod native;
@@ -116,78 +118,12 @@ pub enum ArchiveFormat {
     Rar,
     Wim,
     Iso,
+    Cpio,
 }
 
 impl ArchiveFormat {
     pub fn detect(path: &Path) -> Result<Self> {
         probe::detect(path)
-    }
-
-    #[cfg(test)]
-    fn from_filename(path: &Path) -> Result<Self> {
-        let name = path
-            .file_name()
-            .and_then(|value| value.to_str())
-            .map(|value| value.to_ascii_lowercase())
-            .ok_or_else(|| anyhow!("Archive path is missing a valid file name"))?;
-        let name = split_volume_base_name(&name)
-            .map(|(base_name, _, _)| base_name.to_string())
-            .unwrap_or(name);
-
-        if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-            return Ok(Self::TarGz);
-        }
-        if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") {
-            return Ok(Self::TarBz2);
-        }
-        if name.ends_with(".tar.xz") || name.ends_with(".txz") {
-            return Ok(Self::TarXz);
-        }
-        if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
-            return Ok(Self::TarZst);
-        }
-        if name.ends_with(".tar.lz4") || name.ends_with(".tlz4") {
-            return Ok(Self::TarLz4);
-        }
-        if name.ends_with(".7z") {
-            return Ok(Self::SevenZip);
-        }
-        if name.ends_with(".zip") {
-            return Ok(Self::Zip);
-        }
-        if name.ends_with(".tar") {
-            return Ok(Self::Tar);
-        }
-        if name.ends_with(".rar") {
-            return Ok(Self::Rar);
-        }
-        if name.ends_with(".wim") {
-            return Ok(Self::Wim);
-        }
-        if name.ends_with(".iso") {
-            return Ok(Self::Iso);
-        }
-        if name.ends_with(".zst") || name.ends_with(".zstd") {
-            return Ok(Self::Zst);
-        }
-        if name.ends_with(".lz4") {
-            return Ok(Self::Lz4);
-        }
-        if name.ends_with(".gz") {
-            return Ok(Self::Gz);
-        }
-        if name.ends_with(".bz2") {
-            return Ok(Self::Bz2);
-        }
-        if name.ends_with(".xz") {
-            return Ok(Self::Xz);
-        }
-
-        bail!(
-            "Unsupported archive format for {}. Supported formats: {}",
-            path.display(),
-            all_supported_formats().join(", ")
-        )
     }
 
     pub fn default_extension(self) -> &'static str {
@@ -208,6 +144,7 @@ impl ArchiveFormat {
             Self::Rar => ".rar",
             Self::Wim => ".wim",
             Self::Iso => ".iso",
+            Self::Cpio => ".cpio",
         }
     }
 
@@ -229,6 +166,7 @@ impl ArchiveFormat {
             Self::Rar => "RAR",
             Self::Wim => "WIM",
             Self::Iso => "ISO",
+            Self::Cpio => "CPIO",
         }
     }
 }
@@ -929,7 +867,7 @@ pub fn all_supported_formats() -> &'static [&'static str] {
     &[
         ".7z", ".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz",
         ".tar.zst", ".tzst", ".tar.lz4", ".tlz4", ".gz", ".bz2", ".bzip2", ".xz", ".zst", ".zstd",
-        ".lz4", ".rar", ".wim", ".iso",
+        ".lz4", ".rar", ".wim", ".iso", ".cpio",
     ]
 }
 

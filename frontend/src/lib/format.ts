@@ -23,6 +23,7 @@ export const ARCHIVE_EXTENSIONS = [
   "lz4",
   "iso",
   "wim",
+  "cpio",
 ];
 
 const FORMAT_LABELS: Record<ArchiveFormat, string> = {
@@ -42,6 +43,7 @@ const FORMAT_LABELS: Record<ArchiveFormat, string> = {
   rar: "RAR",
   wim: "WIM",
   iso: "ISO",
+  cpio: "CPIO",
 };
 
 const FORMAT_EXTENSIONS: Record<CompressionFormat, string> = {

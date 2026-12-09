@@ -55,6 +55,13 @@ pub fn detect(path: &Path) -> Result<ArchiveFormat> {
         [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => (Xz, TarXz),
         [0x28, 0xb5, 0x2f, 0xfd, ..] => (Zst, TarZst),
         [0x04, 0x22, 0x4d, 0x18, ..] => (Lz4, TarLz4),
+        bytes
+            if bytes.len() >= 110
+                && matches!(&bytes[..6], b"070701" | b"070702")
+                && bytes[6..110].iter().all(u8::is_ascii_hexdigit) =>
+        {
+            return Ok(Cpio);
+        }
         bytes if tar_header(bytes) => return Ok(Tar),
         _ => {
             reader.seek(SeekFrom::Start(32768))?;

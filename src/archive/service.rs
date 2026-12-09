@@ -29,6 +29,7 @@ pub struct ArchiveInspection {
     pub backend_available: bool,
     pub backend_detail: String,
     pub suggested_output_dir: PathBuf,
+    pub auto_extract_available: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +71,8 @@ impl ArchiveService {
             backend_available: status.available,
             backend_detail: status.detail,
             suggested_output_dir: default_output_dir(path),
+            auto_extract_available: super::capabilities::capability(format, status.available)
+                .auto_extract,
         })
     }
 

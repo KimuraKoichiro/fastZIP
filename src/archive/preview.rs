@@ -153,6 +153,7 @@ pub(crate) fn read_entry_preview(
                 "In-memory preview is not supported for RAR archives. Extract the file to view it."
             )
         }
+        ArchiveFormat::Cpio => anyhow::bail!("CPIO のプレビューには対応していません"),
         ArchiveFormat::Wim => {
             bail!("Preview is not supported for WIM metadata entries.")
         }

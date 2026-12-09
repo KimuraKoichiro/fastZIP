@@ -691,6 +691,35 @@ pub fn save_shell_menu_enabled(executable_path: &Path, enabled: bool, is_zh: boo
         set_hkcu_string(SHELL_COMPRESS_KEY, Some("MultiSelectModel"), "Player")?;
         set_hkcu_string(SHELL_COMPRESS_KEY, Some("SubCommands"), "")?;
 
+        let dir = executable_path
+            .parent()
+            .ok_or_else(|| anyhow!("FastZIP の配置先が不明です"))?;
+        let launcher = dir.join("fastzip-action.exe");
+        for (key, label, mode, icon) in [
+            (
+                "FastZIP01Here",
+                "自動判別してここに解凍",
+                "here",
+                "extract-here.ico",
+            ),
+            (
+                "FastZIP02Folder",
+                "自動判別してフォルダに解凍",
+                "folder",
+                "extract-folder.ico",
+            ),
+        ] {
+            let key = format!(r"Software\Classes\*\shell\{key}");
+            set_hkcu_string(&key, Some("MUIVerb"), label)?;
+            set_hkcu_string(&key, Some("Position"), "Top")?;
+            set_hkcu_string(&key, Some("MultiSelectModel"), "Document")?;
+            set_hkcu_string(&key, Some("Icon"), &dir.join(icon).to_string_lossy())?;
+            set_hkcu_string(
+                &format!(r"{key}\command"),
+                None,
+                &format!(r#""{}" {mode} "%1""#, launcher.display()),
+            )?;
+        }
         let sub_items = [
             (
                 "01_zip",
@@ -747,6 +776,9 @@ pub fn save_shell_menu_enabled(executable_path: &Path, enabled: bool, is_zh: boo
         return Ok(());
     }
 
+    for verb in ["FastZIP01Here", "FastZIP02Folder"] {
+        delete_hkcu_tree(&format!(r"Software\Classes\*\shell\{verb}"))?;
+    }
     delete_hkcu_tree(SHELL_COMPRESS_KEY)?;
     for ext in SHELL_ARCHIVE_EXTENSIONS {
         delete_hkcu_tree(&format!(

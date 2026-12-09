@@ -1,4 +1,5 @@
-use crate::archive::auto_extract::{Destination, extract};
+mod dialog;
+use crate::archive::auto_extract::{Destination, extract_with_progress};
 use crate::encoding::FilenameEncoding;
 use anyhow::{Result, ensure};
 use std::ffi::OsString;
@@ -33,17 +34,51 @@ fn run(folder: bool) -> Result<()> {
         paths.push(path);
     }
     for path in paths {
-        extract(
-            &path,
+        extract_file(&path, folder)?;
+    }
+
+    Ok(())
+}
+
+pub fn extract_file(path: &std::path::Path, folder: bool) -> Result<()> {
+    use windows::Win32::System::Com::*;
+    let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    init.ok()?;
+    let perform = |password: Option<&str>| {
+        let mut dlg = dialog::Progress::new(path);
+        extract_with_progress(
+            path,
             if folder {
                 Destination::Folder
             } else {
                 Destination::Here
             },
             FilenameEncoding::Auto,
-        )?;
+            false,
+            password,
+            &mut |n, c, b| dlg.update(n, c, b),
+        )
+    };
+    let result = (|| match perform(None) {
+        Ok(out) => Ok(out),
+        Err(e)
+            if matches!(
+                e.downcast_ref::<zip::result::ZipError>(),
+                Some(zip::result::ZipError::UnsupportedArchive(
+                    zip::result::ZipError::PASSWORD_REQUIRED
+                ))
+            ) || e
+                .downcast_ref::<sevenz_turbo::Error>()
+                .is_some_and(|e| e.is_password_required()) =>
+        {
+            perform(Some(&dialog::password(path)?))
+        }
+        Err(e) => Err(e),
+    })();
+    unsafe {
+        CoUninitialize();
     }
-    Ok(())
+    result.map(|_| ())
 }
 
 pub fn execute(folder: bool) -> Result<()> {

@@ -141,6 +141,9 @@ impl NativeBackend {
                 parallel_decode_threads(),
             )),
             ArchiveFormat::Rar => bail!("RAR archives are handled by the RAR adapter"),
+            ArchiveFormat::Cpio => {
+                super::cpio::visit(open_archive_input_reader(path)?.0, |_, _, _| Ok(()))
+            }
             ArchiveFormat::Wim => {
                 let resolved = resolve_archive_input(path)?;
                 let res = wim::list_wim(&resolved.physical_path);
@@ -350,6 +353,9 @@ impl NativeBackend {
                 should_cancel,
             ),
             ArchiveFormat::Rar => bail!("RAR archives are handled by the RAR adapter"),
+            ArchiveFormat::Cpio => {
+                bail!("CPIO は自動判別してここに解凍、またはフォルダに解凍を使用してください")
+            }
             ArchiveFormat::Wim => {
                 let resolved = resolve_archive_input(path)?;
                 let res = wim::extract_wim(
@@ -689,38 +695,15 @@ mod tests {
 
     #[test]
     fn detects_common_archive_kinds() {
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("bundle.zip");
+        fs::write(&file, b"7z\xbc\xaf\x27\x1c").unwrap();
         assert_eq!(
-            ArchiveFormat::from_filename(Path::new("bundle.7z")).unwrap(),
+            ArchiveFormat::detect(&file).unwrap(),
             ArchiveFormat::SevenZip
         );
-        assert_eq!(
-            ArchiveFormat::from_filename(Path::new("bundle.tar.gz")).unwrap(),
-            ArchiveFormat::TarGz
-        );
-        assert_eq!(
-            ArchiveFormat::from_filename(Path::new("bundle.tbz2")).unwrap(),
-            ArchiveFormat::TarBz2
-        );
-        assert_eq!(
-            ArchiveFormat::from_filename(Path::new("bundle.txz")).unwrap(),
-            ArchiveFormat::TarXz
-        );
-        assert_eq!(
-            ArchiveFormat::from_filename(Path::new("bundle.zip")).unwrap(),
-            ArchiveFormat::Zip
-        );
-        assert_eq!(
-            ArchiveFormat::from_filename(Path::new("bundle.zip.001")).unwrap(),
-            ArchiveFormat::Zip
-        );
-        assert_eq!(
-            ArchiveFormat::from_filename(Path::new("bundle.7z.001")).unwrap(),
-            ArchiveFormat::SevenZip
-        );
-        assert_eq!(
-            ArchiveFormat::from_filename(Path::new("bundle.gz")).unwrap(),
-            ArchiveFormat::Gz
-        );
+        fs::write(&file, b"plain text").unwrap();
+        assert!(ArchiveFormat::detect(&file).is_err());
     }
 
     #[test]

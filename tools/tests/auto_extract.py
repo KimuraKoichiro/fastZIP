@@ -101,6 +101,11 @@ class AutoExtract(unittest.TestCase):
         self.assertEqual((self.root/"backup/inner.zip").read_bytes(), nested)
         self.assertEqual(len(list((self.root/"backup").iterdir())), 1)
 
+    def test_009_explicit_recursion(self):
+        nested = self.zip().read_bytes()
+        self.cli("extract", self.tar(entries={"inner.zip":nested}), "--recursive")
+        self.verify(self.root/"backup/inner")
+
     def test_010_unknown(self):
         path = self.root/"fake.zip"
         path.write_bytes(b"unknown file")

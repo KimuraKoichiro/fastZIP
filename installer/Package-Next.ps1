@@ -6,7 +6,7 @@ $stage = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid())
 New-Item -Type Directory $stage | Out-Null
 New-Item -Force -Type Directory $out | Out-Null
 try {
-    foreach ($file in 'fastzip.exe','fastzip-cli.exe','fastzip_shell.dll') {
+    foreach ($file in 'fastzip.exe','fastzip-cli.exe','fastzip_shell.dll','fastzip-action.exe') {
         Copy-Item (Join-Path $release $file) $stage
     }
     Copy-Item "$root/assets/fastzip.ico","$root/assets/fastzip-icon.png","$root/assets/shell/*.ico","$root/installer/shell/*","$root/LICENSE","$root/README.md","$root/THIRD_PARTY_LICENSES.md" $stage

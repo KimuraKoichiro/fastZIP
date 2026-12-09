@@ -62,6 +62,7 @@ Name: "arabic"; MessagesFile: "compiler:Languages\Arabic.isl"
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
 
 [Tasks]
+Name: "modernmenu"; Description: "{cm:ModernMenu}"; Flags: unchecked; MinVersion: 10.0.22000
 Name: "desktopicon"; Description: "{cm:TaskDesktopIcon}"; Flags: unchecked
 Name: "fileassoc"; Description: "{cm:TaskFileAssociations}"; Flags: checkedonce
 Name: "contextmenu"; Description: "{cm:TaskContextMenu}"; Flags: checkedonce
@@ -74,6 +75,14 @@ Source: "{#RepoRoot}\assets\{#IconFileName}"; DestDir: "{app}"; Flags: ignorever
 
 Source: "{#RepoRoot}\assets\shell\*.ico"; DestDir: "{app}"; Flags: ignoreversion
 
+Source: "{#ReleaseDir}\fastzip-action.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ReleaseDir}\fastzip_shell.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\installer\shell\*"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\assets\fastzip-icon.png"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#RepoRoot}\THIRD_PARTY_LICENSES.md"; DestDir: "{app}"; Flags: ignoreversion
+
 [Icons]
 Name: "{group}\FastZIP"; Filename: "{app}\{#MainExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#IconFileName}"
 Name: "{group}\Uninstall FastZIP"; Filename: "{uninstallexe}"
@@ -84,12 +93,12 @@ Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP01Here"; ValueName: "MUIVerb
 Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP01Here"; ValueName: "Icon"; ValueType: string; ValueData: "{app}\extract-here.ico"; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP01Here"; ValueName: "MultiSelectModel"; ValueType: string; ValueData: "Document"; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP01Here"; ValueName: "Position"; ValueType: string; ValueData: "Top"; Flags: uninsdeletekey; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP01Here\command"; ValueType: string; ValueData: """{app}\{#CliExeName}"" extract --here -- ""%1"""; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP01Here\command"; ValueType: string; ValueData: """{app}\fastzip-action.exe"" here ""%1"""; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP02Folder"; ValueName: "MUIVerb"; ValueType: string; ValueData: "{cm:FastZIPFolder}"; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP02Folder"; ValueName: "Icon"; ValueType: string; ValueData: "{app}\extract-folder.ico"; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP02Folder"; ValueName: "MultiSelectModel"; ValueType: string; ValueData: "Document"; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP02Folder"; ValueName: "Position"; ValueType: string; ValueData: "Top"; Flags: uninsdeletekey; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP02Folder\command"; ValueType: string; ValueData: """{app}\{#CliExeName}"" extract --to-folder -- ""%1"""; Flags: uninsdeletekey; Tasks: contextmenu
+Root: HKA; Subkey: "Software\Classes\*\shell\FastZIP02Folder\command"; ValueType: string; ValueData: """{app}\fastzip-action.exe"" folder ""%1"""; Flags: uninsdeletekey; Tasks: contextmenu
 Root: HKA; Subkey: "Software\Classes\FastZIP.Archive"; ValueType: string; ValueData: "{cm:ArchiveTypeName}"; Flags: uninsdeletekey; Tasks: fileassoc
 Root: HKA; Subkey: "Software\Classes\FastZIP.Archive"; ValueName: "FriendlyTypeName"; ValueType: string; ValueData: "{cm:ArchiveTypeName}"; Tasks: fileassoc
 Root: HKA; Subkey: "Software\Classes\FastZIP.Archive"; ValueName: "AppUserModelID"; ValueType: string; ValueData: "FastZIP"; Tasks: fileassoc
@@ -256,10 +265,16 @@ Root: HKA; Subkey: "Software\Classes\AllFilesystemObjects\shell\FastZIPCompressT
 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "FastZIP"; ValueType: string; ValueData: """{app}\{#MainExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
 
+[UninstallRun]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -File ""{app}\Register-FastZIPMenu.ps1"" -Uninstall"; Tasks: modernmenu; Flags: runhidden waituntilterminated
+
 [Run]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -File ""{app}\Register-FastZIPMenu.ps1"""; Tasks: modernmenu; Flags: waituntilterminated
 Filename: "{app}\{#MainExeName}"; Description: "{cm:LaunchFastZIP}"; Flags: nowait postinstall skipifsilent unchecked
 
 [CustomMessages]
+ModernMenu=Register Windows 11 menu (unsigned development package, Developer Mode required)
+japanese.ModernMenu=Windows 11 メニューを登録（未署名開発版・開発者モードが必要）
 FastZIPHere=Auto-detect and extract here
 FastZIPFolder=Auto-detect and extract to folder
 japanese.FastZIPHere=自動判別してここに解凍

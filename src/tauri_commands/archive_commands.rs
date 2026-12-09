@@ -577,11 +577,12 @@ pub fn cancel_archive_task(task_id: u64) -> bool {
 pub async fn auto_extract(
     path: PathBuf,
     folder: bool,
+    password: Option<String>,
     encoding: FilenameEncoding,
 ) -> Result<PathBuf, String> {
-    use crate::archive::auto_extract::{Destination, extract};
+    use crate::archive::auto_extract::{Destination, extract_with_progress};
     tauri::async_runtime::spawn_blocking(move || {
-        extract(
+        extract_with_progress(
             &path,
             if folder {
                 Destination::Folder
@@ -589,6 +590,9 @@ pub async fn auto_extract(
                 Destination::Here
             },
             encoding,
+            false,
+            password.as_deref(),
+            &mut |_, _, _| Ok(()),
         )
         .map_err(|error| format!("{error:#}"))
     })

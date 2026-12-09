@@ -11,6 +11,8 @@ pub enum FilenameEncoding {
     Auto,
     /// Japanese Shift-JIS (Windows codepage 932).
     ShiftJis,
+    EucJp,
+    Cp437,
     /// Simplified Chinese GBK/GB 18030 (Windows codepage 936).
     Gbk,
     /// Korean EUC-KR (Windows codepage 949).
@@ -25,6 +27,8 @@ impl FilenameEncoding {
             Self::Utf8 => "UTF-8",
             Self::Auto => "Auto-detect",
             Self::ShiftJis => "Shift-JIS (CP932)",
+            Self::EucJp => "EUC-JP",
+            Self::Cp437 => "CP437",
             Self::Gbk => "GBK (CP936)",
             Self::EucKr => "EUC-KR (CP949)",
             Self::Windows1251 => "Windows-1251",
@@ -36,6 +40,8 @@ impl FilenameEncoding {
             "utf-8" | "utf8" => Some(Self::Utf8),
             "auto" => Some(Self::Auto),
             "932" | "shift-jis" | "shift_jis" | "sjis" => Some(Self::ShiftJis),
+            "euc-jp" | "euc_jp" | "eucjp" => Some(Self::EucJp),
+            "437" | "cp437" => Some(Self::Cp437),
             "936" | "gbk" | "gb2312" | "gb18030" => Some(Self::Gbk),
             "949" | "euc-kr" | "euckr" => Some(Self::EucKr),
             "1251" | "windows-1251" | "win1251" => Some(Self::Windows1251),
@@ -72,6 +78,20 @@ pub fn decode_zip_filename(raw: &[u8], encoding: FilenameEncoding) -> String {
         }
         FilenameEncoding::Auto => auto_decode(raw),
         FilenameEncoding::ShiftJis => decode_with(raw, encoding_rs::SHIFT_JIS),
+        FilenameEncoding::EucJp => decode_with(raw, encoding_rs::EUC_JP),
+        FilenameEncoding::Cp437 => {
+            const HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ";
+            let table: Vec<_> = HIGH.chars().collect();
+            raw.iter()
+                .map(|&b| {
+                    if b < 128 {
+                        char::from(b)
+                    } else {
+                        table[usize::from(b) - 128]
+                    }
+                })
+                .collect()
+        }
         FilenameEncoding::Gbk => decode_with(raw, encoding_rs::GBK),
         FilenameEncoding::EucKr => decode_with(raw, encoding_rs::EUC_KR),
         FilenameEncoding::Windows1251 => decode_with(raw, encoding_rs::WINDOWS_1251),

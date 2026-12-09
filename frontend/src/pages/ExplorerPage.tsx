@@ -228,7 +228,7 @@ export default function ExplorerPage() {
   const autoExtract = async (folder: boolean) => {
     setAutoExtracting(true);
     try {
-      const output = await tauriInvoke<string>("auto_extract", { path: archivePath, folder, encoding });
+      const output = await tauriInvoke<string>("auto_extract", { path: archivePath, folder, encoding, password });
       addToast(output, "success");
     } catch (err) {
       addToast(String(err), "error");
@@ -659,11 +659,13 @@ export default function ExplorerPage() {
             <option value="utf8">UTF-8</option>
             <option value="gbk">GBK</option>
             <option value="shift_jis">Shift-JIS</option>
+            <option value="euc_jp">EUC-JP</option>
+            <option value="cp437">CP437</option>
             <option value="euc_kr">EUC-KR</option>
             <option value="windows1251">Win-1251</option>
           </select>
 
-          {inspection && !["wim", "iso", "rar"].includes(inspection.format) &&
+          {inspection?.auto_extract_available &&
             [false, true].map((folder) => (
               <button key={String(folder)} type="button"
                 onClick={() => void autoExtract(folder)} disabled={loading || autoExtracting}
